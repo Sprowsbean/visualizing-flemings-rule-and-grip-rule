@@ -1,0 +1,5 @@
+venv/
+gesture_data.csv
+confusion_matrix.png
+__pycache__/
+*.pyc
