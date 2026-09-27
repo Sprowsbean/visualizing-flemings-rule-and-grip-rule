@@ -56,8 +56,13 @@
   #controls button:hover { background: #2b3d61; }
   #controls button:focus-visible { outline: 2px solid var(--z); outline-offset: 2px; }
   #controls button[aria-pressed="true"] { background: var(--text); color: var(--ink); }
-  #planes { display: none; gap: 4px; }
-  body.flat #planes { display: flex; }
+  .tag {
+    position: fixed; left: 0; top: 0; z-index: 2; pointer-events: none;
+    font-size: 14px; font-weight: 600; white-space: nowrap;
+    padding: 2px 8px; border-radius: 6px; background: rgba(23, 35, 59, 0.75);
+    border: 1px solid currentColor;
+  }
+  body.flat .tag { display: none; }
   #flat { position: fixed; inset: 0; display: none; z-index: 1; }
   body.flat #flat { display: block; }
   body.flat canvas.three { display: none; }
@@ -75,6 +80,9 @@
   #gen dt { color: var(--muted); }
   #gen dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
   #verdict { margin: 0; font-size: 14px; }
+  #hold { margin-top: 10px; display: none; font-size: 13px; color: var(--muted); }
+  #hold.on { display: block; }
+  #hold.locked { color: var(--y); font-weight: 600; }
   @media (max-width: 760px) { #readout { bottom: 250px; } }
   #roll b { color: var(--x); }
   #pitch b { color: var(--y); }
@@ -85,12 +93,7 @@
 <div id="status"><div id="dot"></div><span id="msg">Connecting to tracker…</span></div>
 <p id="modelInfo">No hand model yet. Drop a .glb file here, or put hand.glb next to the script.</p>
 <div id="controls">
-  <div id="planes">
-    <button data-finger="2" aria-pressed="true">Motion</button>
-    <button data-finger="0" aria-pressed="false">Field</button>
-    <button data-finger="1" aria-pressed="false">Current</button>
-  </div>
-  <button id="arrowBtn" aria-pressed="false">Show arrows</button>
+  <button id="cleanBtn" aria-pressed="true" title="Snap near-perpendicular fingers to 90° and round angles to 5° keypoints">Clean: on</button>
   <button id="modeBtn">Switch to 2D</button>
 </div>
 <canvas id="flat"></canvas>
@@ -106,6 +109,7 @@
     <dt>Middle finger vs v × B</dt><dd id="offI">–</dd>
   </dl>
   <p id="verdict">Show your right hand to start.</p>
+  <div id="hold"><span></span></div>
 </div>
 <div id="readout">
   <div class="angle" id="roll"><span>Roll · index (x)</span><b>0.0°</b></div>
@@ -177,6 +181,60 @@ scene.add(predArrow);
 const predNow = new THREE.Vector3(0, 1, 0);
 const fingerTarget = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
 const fingerNow = fingerTarget.map(v => v.clone());
+const fingerShow = fingerTarget.map(v => v.clone());   // fingerNow after clean mode (what is drawn and measured)
+let hidden = [false, false, false];   // tracker: fingertip behind the palm on screen -> direction unreliable
+
+// ---------- Clean mode ----------
+// 1) axis snap: each finger jumps to the nearest axis (up/down, left/right, toward/away), all three exactly
+//    perpendicular. Best of the 48 signed axis assignments, mirror (left-handed) ones included so a
+//    wrong-hand pose still fails the rule check. Switches only when clearly better; turns smoothly.
+// 2) magnet keypoints every KEY_STEP° on roll/pitch/yaw: within ±CAPTURE° the value sticks to the
+//    keypoint, outside it catches up continuously (no jumps)
+let clean = true;
+const KEY_STEP = 15, CAPTURE = 6;
+function magnet(deg) {
+  if (!clean) return deg;
+  const k = Math.round(deg / KEY_STEP) * KEY_STEP, d = deg - k, half = KEY_STEP / 2;
+  if (Math.abs(d) <= CAPTURE) return k;
+  return k + Math.sign(d) * (Math.abs(d) - CAPTURE) * half / (half - CAPTURE);
+}
+const RAD = Math.PI / 180;
+const DEAD_DEG = 5;          // finger wobble smaller than this is ignored (tracker noise)
+const SWITCH_MARGIN = 0.3;   // a new axis set must beat the current one by this much (sum of cosines)
+const TURN_RATE = 0.25;      // fraction of the way the shown arrows turn toward a new axis set per frame
+
+const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+const AXIS_NAMES = [["right", "left"], ["up", "down"], ["toward you", "away from you"]];
+const SNAPS = [];   // 6 axis orders x 8 sign choices = 48 perpendicular sets for (B, I, v)
+for (const perm of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]])
+  for (let signs = 0; signs < 8; signs++)
+    SNAPS.push(perm.map((a, i) => ({ axis: a, sign: signs >> i & 1 ? -1 : 1,
+                                     v: AXES[a].clone().multiplyScalar(signs >> i & 1 ? -1 : 1) })));
+let handSeen = false, snapIdx = -1;
+const snapShow = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+const snapScore = k => SNAPS[k].reduce((s, a, i) => s + a.v.dot(fingerNow[i]), 0);
+
+function turnToward(o, target, frac) {   // rotate unit vector o toward target (handles 180° flips)
+  const ang = o.angleTo(target);
+  if (ang < 1e-4) return o.copy(target);
+  let axis = new THREE.Vector3().crossVectors(o, target);
+  if (axis.lengthSq() < 1e-10) axis = new THREE.Vector3(1, 0, 0).cross(o).lengthSq() > 1e-6
+    ? new THREE.Vector3(1, 0, 0).cross(o) : new THREE.Vector3(0, 1, 0).cross(o);
+  return o.applyAxisAngle(axis.normalize(), ang * frac).normalize();
+}
+
+function cleanFingers() {
+  fingerShow.forEach((o, i) => o.copy(fingerNow[i]));
+  if (!clean || !handSeen || hidden.some(Boolean)) { snapIdx = -1; return; }   // raw when off / unreliable
+  let best = 0, bestScore = -Infinity;
+  for (let k = 0; k < SNAPS.length; k++) { const sc = snapScore(k); if (sc > bestScore) { best = k; bestScore = sc; } }
+  if (snapIdx < 0) { snapShow.forEach((o, i) => o.copy(fingerNow[i])); snapIdx = best; }
+  else if (bestScore > snapScore(snapIdx) + SWITCH_MARGIN) snapIdx = best;
+  snapShow.forEach((o, i) => turnToward(o, SNAPS[snapIdx][i].v, TURN_RATE));
+  fingerShow.forEach((o, i) => o.copy(snapShow[i]));
+}
+const snapText = () => SNAPS[snapIdx].map((a, i) =>
+  `${["Field B", "Current I", "Motion v"][i]} ${AXIS_NAMES[a.axis][a.sign > 0 ? 0 : 1]}`).join(" · ");
 
 // Live data
 const target = new THREE.Quaternion();
@@ -203,9 +261,12 @@ async function poll() {
     target.set(s.q[0], s.q[1], s.q[2], s.q[3]).normalize();
     if (s.lm) { s.lm.forEach((p, i) => lmTarget[i].set(p[0], p[1], p[2])); lmReady = true; }
     if (s.fingers) s.fingers.forEach((f, i) => fingerTarget[i].set(f[0], f[1], f[2]).normalize());
-    el.yaw.textContent = s.yaw.toFixed(1) + "°";
-    el.roll.textContent = s.roll.toFixed(1) + "°";
-    el.pitch.textContent = s.pitch.toFixed(1) + "°";
+    hidden = s.hand && s.hidden ? s.hidden : [false, false, false];
+    handSeen = !!s.hand;
+    const shown = a => clean ? Math.round(magnet(a)) + "°" : a.toFixed(1) + "°";
+    el.yaw.textContent = shown(s.yaw);
+    el.roll.textContent = shown(s.roll);
+    el.pitch.textContent = shown(s.pitch);
     if (!s.hand) setStatus("No hand in view", "#8d9bb8");
     else if (!s.locked) setStatus("Hold the axes pose or press c to lock", "#f0b43c");
     else setStatus("Tracking", "#4fbf6a");
@@ -221,7 +282,6 @@ setInterval(poll, 33);
 const flat = document.getElementById("flat");
 const ctx = flat.getContext("2d");
 let mode3D = true;
-let focus = 2;   // which finger gets the (x, y, z) box
 
 const FINGERS = [
   { name: "Field B",   c: "#ef5a5f", v: new THREE.Vector3(1, 0, 0) },
@@ -236,16 +296,13 @@ document.getElementById("modeBtn").addEventListener("click", e => {
   renderer.domElement.style.display = mode3D ? "block" : "none";
   flat.style.display = mode3D ? "none" : "block";
   e.target.textContent = mode3D ? "Switch to 2D" : "Switch to 3D";
-  document.getElementById("arrowBtn").style.display = mode3D ? "" : "none";   // arrows toggle is 3D-only
   modelInfo.style.display = mode3D ? "" : "none";
   resizeFlat();
 });
-document.querySelectorAll("#planes button").forEach(b => {
-  b.addEventListener("click", () => {
-    focus = Number(b.dataset.finger);
-    document.querySelectorAll("#planes button").forEach(x =>
-      x.setAttribute("aria-pressed", String(x === b)));
-  });
+document.getElementById("cleanBtn").addEventListener("click", e => {
+  clean = !clean;
+  e.target.setAttribute("aria-pressed", String(clean));
+  e.target.textContent = clean ? "Clean: on" : "Clean: off";
 });
 
 function resizeFlat() {
@@ -323,43 +380,39 @@ function drawFlat() {
   label([0, 0, 0], "O", axisC, -22, -8, 16);
 
   // Finger vectors
-  const vecs = fingerNow.map(v => toDiag(v));
+  const vecs = fingerShow.map(v => toDiag(v));
 
-  // Box + component path for the focused finger
-  const [a, b, c] = vecs[focus];
-  const col = FINGERS[focus].c, dash = [6, 6], box = "rgba(230, 236, 246, 0.55)";
-  const corners = [[0,0,0],[a,0,0],[0,b,0],[0,0,c],[a,b,0],[a,0,c],[0,b,c],[a,b,c]];
-  const edges = [[0,1],[0,2],[0,3],[1,4],[1,5],[2,4],[2,6],[3,5],[3,6],[4,7],[5,7],[6,7]];
-  edges.forEach(([i, j]) => line(corners[i], corners[j], box, 1.5, dash));
-  line([0,0,0], [a,0,0], col, 3);   // x part
-  line([a,0,0], [a,b,0], col, 3);   // y part
-  line([a,b,0], [a,b,c], col, 3);   // z part
-  label([a / 2, 0, 0], "x", col, -14, 16, 15);
-  label([a, b / 2, 0], "y", col, 0, 20, 15);
-  label([a, b, c / 2], "z", col, 8, 0, 15);
-
-  // Arrows: other fingers faded, focused finger on top
-  const order = [0, 1, 2].filter(i => i !== focus).concat(focus);
-  for (const i of order) {
-    ctx.globalAlpha = i === focus ? 1 : 0.35;
-    line([0, 0, 0], vecs[i], FINGERS[i].c, i === focus ? 4 : 3);
-    head([0, 0, 0], vecs[i], FINGERS[i].c, 16);
-    ctx.globalAlpha = 1;
-  }
-
-  // Predicted current v x B (dashed amber)
+  // Predicted current v x B (dashed amber), under the finger arrows
   const pv = toDiag(predNow);
   if (predNow.length() > 0.05) {
     line([0, 0, 0], pv, "#f0b43c", 3, [8, 6]);
     head([0, 0, 0], pv, "#f0b43c", 14);
+    tipLabel(pv, "v × B", "#f0b43c");
   }
 
-  // Point + coordinates
-  const P = proj(a, b, c);
-  ctx.fillStyle = "#e6ecf6";
-  ctx.beginPath(); ctx.arc(P[0], P[1], 5, 0, Math.PI * 2); ctx.fill();
-  label([a, b, c], `${FINGERS[focus].name} (${a.toFixed(2)}, ${b.toFixed(2)}, ${c.toFixed(2)})`,
-        "#e6ecf6", 12, -10, 16);
+  // All three finger arrows, each labelled at its tip
+  vecs.forEach((v, i) => {
+    ctx.globalAlpha = hidden[i] ? 0.55 : 1;
+    line([0, 0, 0], v, FINGERS[i].c, 4, hidden[i] ? [10, 7] : []);
+    head([0, 0, 0], v, FINGERS[i].c, 16);
+    ctx.globalAlpha = 1;
+    const name = FINGERS[i].name + (hidden[i] ? " (hidden)" : "");
+    tipLabel(v, `${name} (${v.map(n => n.toFixed(2)).join(", ")})`, FINGERS[i].c);
+  });
+}
+
+// label just past an arrow tip, pushed outward so it doesn't sit on the arrow
+function tipLabel(v, text, color) {
+  const p = proj(0, 0, 0), q = proj(...v);
+  const dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy) || 1;
+  ctx.font = "600 15px Sora, system-ui, sans-serif";
+  const w = ctx.measureText(text).width;
+  const x = q[0] + dx / len * 18 - (dx < 0 ? w : 0);
+  const y = q[1] + dy / len * 18 + 5;
+  ctx.fillStyle = "rgba(23, 35, 59, 0.8)";
+  ctx.fillRect(x - 5, y - 16, w + 10, 22);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
 }
 
 // ---------- Right-hand generator rule physics ----------
@@ -372,27 +425,44 @@ const gen = {
 const deg = r => (r * 180 / Math.PI).toFixed(0) + "°";
 let lastPanel = 0;
 
+const holdEl = document.getElementById("hold"), holdText = holdEl.querySelector("span");
+function updateHoldUI() {   // shows which axis each finger snapped to
+  const on = clean && snapIdx >= 0;
+  holdEl.classList.toggle("on", on);
+  holdEl.classList.toggle("locked", on);
+  if (on) { const t = "Snapped: " + snapText(); if (holdText.textContent !== t) holdText.textContent = t; }
+}
+
 function updateGenerator() {
-  const B = fingerNow[0], I = fingerNow[1], v = fingerNow[2];
+  const B = fingerShow[0], I = fingerShow[1], v = fingerShow[2];
   predNow.crossVectors(v, B);              // I = v x B (both unit, so |I| = sin angle)
-  const mag = predNow.length();
+  const angVB = magnet(v.angleTo(B) / RAD);   // keypoints: 0, 15, 30, 45 ... -> clean sin values
+  const mag = Math.sin(angVB * RAD);
+  if (predNow.lengthSq() > 1e-8) predNow.setLength(mag);
 
   if (mag > 1e-3) {
     predArrow.visible = true;
     predArrow.quaternion.setFromUnitVectors(UP, predNow.clone().normalize());
-    predArrow.scale.set(1, Math.max(mag, 0.05), 1);   // shorter when EMF is small
+    predArrow.scale.set(ARROW_SCALE, ARROW_SCALE * Math.max(mag, 0.05), ARROW_SCALE);   // shorter when EMF is small
   } else {
     predArrow.visible = false;
   }
 
+  updateHoldUI();
   const now = performance.now();
   if (now - lastPanel < 100) return;       // update text 10x per second
   lastPanel = now;
 
-  const angVB = v.angleTo(B);
-  gen.ang.textContent = deg(angVB);
+  gen.ang.textContent = Math.round(angVB) + "°";
   gen.emf.textContent = Math.round(mag * 100) + "%";
 
+  const hid = ["Index", "Middle", "Thumb"].filter((f, i) => hidden[i]);
+  if (hid.length) {
+    gen.off.textContent = "–";
+    gen.verdict.textContent = `${hid.join(" and ")} hidden behind your hand, check paused. Show it to the camera to resume.`;
+    gen.verdict.style.color = "var(--muted)";
+    return;
+  }
   if (mag < 0.15) {
     gen.off.textContent = "–";
     gen.verdict.textContent = "Almost no current: motion is nearly parallel to the field.";
@@ -418,15 +488,65 @@ const lmTarget = Array.from({ length: 21 }, () => new THREE.Vector3());
 const LM = Array.from({ length: 21 }, () => new THREE.Vector3());
 let lmReady = false;
 
-// Finger arrows are hidden by default; the hand replaces them
-let showArrows = false;
-arrows.forEach(a => a.visible = false);
-document.getElementById("arrowBtn").addEventListener("click", e => {
-  showArrows = !showArrows;
-  arrows.forEach(a => a.visible = showArrows);
-  e.target.setAttribute("aria-pressed", String(showArrows));
-  e.target.textContent = showArrows ? "Hide arrows" : "Show arrows";
+// Finger arrows shoot out of the fingertips (index = B, middle = I, thumb = v); v x B starts at the middle tip
+const ARROW_SCALE = 0.6;                         // arrow length ~1.3 scene units
+const TIP_LM = [8, 12, 4];                       // arrows[i] -> fingertip landmark
+const TIP_CHAIN = ["index", "middle", "thumb"];  // arrows[i] -> rig finger chain
+arrows.forEach(a => a.scale.setScalar(ARROW_SCALE));
+const ARROW_LEN = 2.4;                           // fingerAxis length incl. cone, before scaling
+
+const tags = [...FINGERS.map(f => [f.name, f.c]), ["v × B", "#f0b43c"]].map(([text, c]) => {
+  const d = document.createElement("div");
+  d.className = "tag"; d.textContent = text; d.style.color = c;
+  document.body.appendChild(d);
+  return d;
 });
+
+function fingertipWorld(i) {
+  if (handRig) {
+    const last = handRig.chains[TIP_CHAIN[i]] && handRig.chains[TIP_CHAIN[i]][2];
+    if (last) return wpos(last.children[0] || last);
+  }
+  return joints[TIP_LM[i]].position.clone();     // skeleton group sits at the origin
+}
+
+// screen position just past the arrow tip, or null when the arrow is hidden
+function tagSpot(obj, dir, scaleY) {
+  if (!obj.visible || !lmReady) return null;
+  const p = obj.position.clone().addScaledVector(dir, ARROW_LEN * ARROW_SCALE * scaleY + 0.25).project(camera);
+  if (p.z > 1) return null;
+  return [(p.x + 1) / 2 * innerWidth, (1 - p.y) / 2 * innerHeight];
+}
+
+function updateArrows3D() {
+  arrows.forEach((a, i) => {
+    a.visible = lmReady;
+    a.position.copy(fingertipWorld(i));
+    a.traverse(o => { if (o.material) { o.material.transparent = true; o.material.opacity = hidden[i] ? 0.35 : 1; } });
+    const text = FINGERS[i].name + (hidden[i] ? " (hidden)" : "");
+    if (tags[i].textContent !== text) tags[i].textContent = text;
+    tags[i].style.borderStyle = hidden[i] ? "dashed" : "solid";
+  });
+  if (!lmReady) predArrow.visible = false;
+  predArrow.position.copy(arrows[1].position);
+
+  const spots = arrows.map((a, i) => tagSpot(a, fingerShow[i], 1));
+  spots.push(tagSpot(predArrow, predNow.clone().normalize(), predArrow.scale.y / ARROW_SCALE));
+  // keep labels on screen and nudge apart any that land on top of each other
+  spots.forEach((s, i) => {
+    if (!s) return;
+    s[0] = Math.min(Math.max(s[0], 70), innerWidth - 70);
+    s[1] = Math.min(Math.max(s[1], 90), innerHeight - 20);
+    for (let j = 0; j < i; j++) {
+      const o = spots[j];
+      if (o && Math.abs(o[0] - s[0]) < 90 && Math.abs(o[1] - s[1]) < 26) s[1] = o[1] + 28;
+    }
+  });
+  spots.forEach((s, i) => {
+    tags[i].style.display = s ? "" : "none";
+    if (s) tags[i].style.transform = `translate(${s[0]}px, ${s[1]}px) translate(-50%, -50%)`;
+  });
+}
 
 // Skeleton fallback: 21 joints + bones, physics fingers colored
 const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],
@@ -597,16 +717,19 @@ addEventListener("drop", e => {
 function animate() {
   requestAnimationFrame(animate);
   rig.quaternion.slerp(target, 0.25);  // smooth follow (palm plate)
+  // dead zone: ignore wobble under DEAD_DEG so a held hand stays still; bigger moves follow normally
   fingerNow.forEach((v, i) => {
-    v.lerp(fingerTarget[i], 0.25).normalize();
-    arrows[i].quaternion.setFromUnitVectors(UP, v);
+    const a = v.angleTo(fingerTarget[i]) / RAD;
+    if (a > DEAD_DEG) v.lerp(fingerTarget[i], 0.45 * (a - DEAD_DEG) / a).normalize();
   });
+  cleanFingers();
+  fingerShow.forEach((v, i) => arrows[i].quaternion.setFromUnitVectors(UP, v));
   updateGenerator();
   if (lmReady) {
-    LM.forEach((p, i) => p.lerp(lmTarget[i], 0.35));
+    LM.forEach((p, i) => p.lerp(lmTarget[i], 0.5));
     if (mode3D) { if (handRig) updateRig(); else updateSkeleton(); }   // hand is 3D-only
   }
-  if (mode3D) renderer.render(scene, camera);
+  if (mode3D) { updateArrows3D(); renderer.render(scene, camera); }
   else drawFlat();
 }
 animate();

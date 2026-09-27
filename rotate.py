@@ -35,6 +35,7 @@ import json
 import os
 import sys
 import threading
+import time
 import webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -53,6 +54,7 @@ P = np.diag([-1.0, -1.0, 1.0])
 
 STATE = {"q": [0, 0, 0, 1], "fingers": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "lm": None,
          "yaw": 0, "pitch": 0, "roll": 0,
+         "hidden": [False, False, False],
          "locked": False, "hand": False}
 STATE_LOCK = threading.Lock()
 
@@ -109,9 +111,37 @@ def start_server():
     return srv
 
 HOLD_FRAMES = 30   # ~1 second at 30 fps
-SMOOTH = 0.7       # fingertips jitter more, so smooth more
 TIPS = [8, 12, 16, 20]   # index, middle, ring, pinky fingertips
 PIPS = [6, 10, 14, 18]   # their middle joints
+
+
+class OneEuro:
+    """One Euro filter on the (21, 3) landmark array: heavy smoothing when still, little when moving.
+    A fixed EMA either jitters or lags; this adapts the cutoff to hand speed."""
+    def __init__(self, min_cutoff=1.5, beta=20.0, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.x = self.dx = self.t = None
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        tau = 1.0 / (2 * np.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, x, t):
+        if self.x is None:
+            self.x, self.dx, self.t = x, np.zeros_like(x), t
+            return x
+        dt = max(t - self.t, 1e-3)
+        self.t = t
+        a_d = self._alpha(self.d_cutoff, dt)
+        self.dx = a_d * (x - self.x) / dt + (1 - a_d) * self.dx
+        cutoff = self.min_cutoff + self.beta * np.abs(self.dx)   # faster motion -> higher cutoff
+        a = self._alpha(cutoff, dt)
+        self.x = a * x + (1 - a) * self.x
+        return self.x
+
+    def reset(self):
+        self.x = None
 
 
 def to_array(landmarks):
@@ -149,13 +179,96 @@ def palm_frame(lm):
     return np.column_stack([v / np.linalg.norm(v) for v in (x, y, z)])
 
 
-def finger_frame(lm):
-    """Right-hand rule frame: index = x, middle = y, thumb = z (x cross y = z)."""
-    z = lm[4] - lm[2]    # thumb: base -> tip
-    x = lm[8] - lm[5]    # index: knuckle -> tip
-    y = np.cross(z, x)   # points along middle finger
-    x = np.cross(y, z)   # force exact 90 degrees
+def frame_from_dirs(F):
+    """Right-hand rule frame from finger directions (columns index, middle, thumb):
+    index = x, thumb = z, y = z cross x, x re-crossed for exact 90 deg (x cross y = z).
+    Built from directions so the depth-corrected fingers feed roll/pitch/yaw too."""
+    z, x = F[:, 2], F[:, 0]
+    y = np.cross(z, x)
+    x = np.cross(y, z)
     return np.column_stack([v / np.linalg.norm(v) for v in (x, y, z)])
+
+
+BASE = [5, 9, 2]    # finger direction = tip - base (index, middle, thumb), as in finger_dirs
+TIP = [8, 12, 4]
+PALM_POLY = [0, 1, 5, 9, 13, 17]
+FINGER_NAMES = ["Index", "Middle", "Thumb"]
+BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11),
+         (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
+SCALE_PCT = 85           # scale = this percentile of (screen length / true length) over all bones
+FLAT_DEG = 15.0          # tilts below this read as flat: screen-length noise can't invent depth
+FOCAL_FRAC = 0.85        # webcam focal length ~0.85 x frame width (~60 deg field of view)
+PROP_DECAY = 0.998       # learned finger proportion drifts toward what is seen (~3 s to adapt 18%)
+PROP_MIN, PROP_MAX = 0.8, 1.15   # a finger held at the camera for long can only drift this far
+
+
+class FingerProportions:
+    """Your fingers vs MediaPipe's average hand model, per finger (index, middle, thumb).
+
+    If your thumb is 18% shorter than the model's, a flat thumb looks 'short' and would read as
+    tilted ~35 deg. A finger is longest on screen when it lies flat, so we keep the longest
+    screen/model ratio seen recently (slowly forgetting) and measure tilt against that."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.k = [1.0, 1.0, 1.0]
+
+    def update(self, i, ratio):
+        self.k[i] = float(np.clip(max(self.k[i] * PROP_DECAY, ratio), PROP_MIN, PROP_MAX))
+        return self.k[i]
+
+
+def finger_dirs_image(lm, img_pts, f_px, center, props=None):
+    """Finger directions with depth from the 2D image (columns index, middle, thumb).
+
+    MediaPipe's world depth/rotation is unreliable (fingers at the camera get squashed flat, flat
+    fingers get fake tilt), but its bone *lengths* are good and the image is good. So:
+      - scale (pixels per metre): a bone can only look shorter on screen than it is, never longer,
+        and of 21 bones some always lie nearly flat -> high percentile of screen/true length,
+      - on-screen direction: straight from the image,
+      - tilt: how much shorter the finger looks than its true length (perspective-corrected),
+      - toward/away sign: MediaPipe's (it gets the sign right, just not the size).
+    f_px: focal length in pixels (guessed from the frame width), center: image centre,
+    props: FingerProportions, so 'flat' means your finger's own length, not the model's."""
+    ratios = [np.linalg.norm(img_pts[a] - img_pts[b]) / max(np.linalg.norm(lm[a] - lm[b]), 1e-6)
+              for a, b in BONES]
+    s = float(np.percentile(ratios, SCALE_PCT))          # pixels per metre at the hand
+    if s <= 0:
+        return finger_dirs(lm)
+    Z0 = f_px / s                                          # hand distance from the camera (metres)
+    z_mid = lm[:, 2].mean()
+    back = lambda p, z: (p - center) * (Z0 + z) / f_px    # pixel -> metres at depth z (perspective)
+    cols = []
+    for i, (b, t) in enumerate(zip(BASE, TIP)):
+        d3 = lm[t] - lm[b]
+        L = np.linalg.norm(d3)                             # MediaPipe's finger length (model-sized)
+        sign = 1.0 if d3[2] >= 0 else -1.0
+        zb = lm[b, 2] - z_mid
+        zt = zb
+        if props is not None:                              # rescale to YOUR finger's flat length
+            dx, dy = back(img_pts[t], zb) - back(img_pts[b], zb)
+            L *= props.update(i, np.hypot(dx, dy) / max(L, 1e-9))
+        for _ in range(3):   # a closer tip looks bigger, so tilt and tip depth are solved together
+            dx, dy = back(img_pts[t], zt) - back(img_pts[b], zb)
+            inplane = np.hypot(dx, dy)
+            true_tilt = np.arccos(np.clip(inplane / max(L, 1e-9), 0.0, 1.0))
+            zt = zb + sign * L * np.sin(true_tilt)
+        tilt = max(np.degrees(true_tilt) - FLAT_DEG, 0.0) * 90.0 / (90.0 - FLAT_DEG)   # soft dead zone
+        t_rad = np.radians(tilt)
+        ux, uy = (dx / inplane, dy / inplane) if inplane > 1e-9 else (0.0, 0.0)
+        v = np.array([-ux * np.cos(t_rad), uy * np.cos(t_rad), sign * np.sin(t_rad)])  # world x un-mirrored
+        cols.append(v / max(np.linalg.norm(v), 1e-9))
+    return np.column_stack(cols)
+
+
+def hidden_fingers(img_pts):
+    """Tip clearly inside the palm outline on screen -> the finger is probably behind the hand."""
+    poly = img_pts[PALM_POLY].astype(np.float32)
+    palm_w = max(np.linalg.norm(img_pts[5] - img_pts[17]), 1.0)
+    return [bool(cv2.pointPolygonTest(poly, tuple(map(float, img_pts[t])), True) > 0.08 * palm_w)
+            for t in TIP]
 
 
 def draw_axes(img, R, origin, length=90):
@@ -193,7 +306,10 @@ def main():
                            min_tracking_confidence=0.6)
     drawer = mp.solutions.drawing_utils
 
-    R0, ref_hand, smoothed = None, None, None
+    R0, ref_hand = None, None
+    smoother = OneEuro()
+    props = FingerProportions()
+    F = None
     pose_hold = fist_hold = 0
     lm, label = None, None
     depth_sign = 1.0    # press d to flip if toward/away looks reversed
@@ -213,34 +329,43 @@ def main():
             raw[:, 0] *= -1  # undo mirror so geometry matches the real hand
             raw[:, 2] *= depth_sign
 
-            # Smooth landmarks to reduce jitter
-            smoothed = raw if smoothed is None else SMOOTH * smoothed + (1 - SMOOTH) * raw
-            lm = smoothed
+            # Smooth landmarks: steady when still, responsive when moving
+            lm = smoother(raw, time.perf_counter())
             drawer.draw_landmarks(frame, img_lm, mp_hands.HAND_CONNECTIONS)
 
             # Switching hands invalidates the reference
             if ref_hand and label != ref_hand:
                 R0, ref_hand = None, None
+                props.reset()
+
+            # Finger directions: screen shape + foreshortening (reliable) instead of raw MediaPipe depth
+            img_pts = np.array([[p.x * w, p.y * h] for p in img_lm.landmark])
+            F = finger_dirs_image(lm, img_pts, FOCAL_FRAC * w, np.array([w / 2, h / 2]), props)
+            hidden = hidden_fingers(img_pts)
 
             # Gesture hold counters
             pose_hold = pose_hold + 1 if is_axes_pose(lm) else 0
             fist_hold = fist_hold + 1 if is_fist(lm) else 0
 
             if R0 is None and pose_hold >= HOLD_FRAMES:
-                R0, ref_hand = finger_frame(lm), label
+                R0, ref_hand = frame_from_dirs(F), label
             elif R0 is not None and fist_hold >= HOLD_FRAMES:
                 R0, ref_hand, fist_hold = None, None, 0
 
             # Draw finger axes at the index knuckle
-            R = finger_frame(lm)
+            R = frame_from_dirs(F)
             knuckle = img_lm.landmark[5]
-            F = finger_dirs(lm)   # arrows follow your real fingers
-            draw_axes(frame, F, (int(knuckle.x * w), int(knuckle.y * h)))
+            draw_axes(frame, F, (int(knuckle.x * w), int(knuckle.y * h)))   # your fingers, depth-corrected
+            hid_names = [n for n, e in zip(FINGER_NAMES, hidden) if e]
+            if hid_names:
+                cv2.putText(frame, "Hidden: " + ", ".join(hid_names) + " (check paused)", (20, h - 90),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
 
             # 3D viewer: absolute finger directions from YOUR point of view
             q = Rot.from_matrix(P @ palm_frame(lm)).as_quat()  # palm plate [x, y, z, w]
             set_state(q=q.tolist(), fingers=(P @ F).T.tolist(),
                       lm=(P @ lm.T).T.tolist(),   # all 21 joints for the hand model
+                      hidden=hidden,
                       hand=True)
 
             cv2.putText(frame, f"Hand: {label}", (w - 160, 30),
@@ -264,7 +389,8 @@ def main():
                 if pose_hold > 0:
                     draw_progress(frame, pose_hold, "Locking reference...", (0, 255, 0))
         else:
-            smoothed, lm = None, None
+            lm = F = None
+            smoother.reset()
             pose_hold = fist_hold = 0
             set_state(hand=False)
             cv2.putText(frame, "No hand detected", (20, 35),
@@ -276,11 +402,13 @@ def main():
         cv2.imshow("Hand Rotation - Finger Axes (3D)", frame)
 
         key = cv2.waitKey(1) & 0xFF
-        if key == ord('c') and lm is not None:
-            R0, ref_hand = finger_frame(lm), label   # capture reference now
+        if key == ord('c') and F is not None:
+            R0, ref_hand = frame_from_dirs(F), label   # capture reference now
         elif key == ord('d'):
             depth_sign *= -1           # frame changes, so drop old reference
-            R0, ref_hand, smoothed = None, None, None
+            R0, ref_hand = None, None
+            smoother.reset()
+            props.reset()
         elif key == ord('q'):
             break
 
