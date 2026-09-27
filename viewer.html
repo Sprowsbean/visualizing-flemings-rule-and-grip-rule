@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Right-Hand Generator Rule</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #17233b;
+    --grid: #2b3b5c;
+    --text: #e6ecf6;
+    --muted: #8d9bb8;
+    --x: #ef5a5f;
+    --y: #4fbf6a;
+    --z: #4a93f5;
+    --pred: #f0b43c;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--ink); color: var(--text);
+    font-family: "Sora", system-ui, sans-serif;
+  }
+  canvas { display: block; }
+  #status {
+    position: fixed; top: 20px; left: 24px;
+    font-size: 15px; display: flex; align-items: center; gap: 10px; z-index: 2;
+  }
+  #dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+  #modelInfo {
+    position: fixed; top: 48px; left: 24px; margin: 0; z-index: 2;
+    font-size: 13px; color: var(--muted); max-width: 46ch;
+  }
+  body.dragging::after {
+    content: "Drop your .glb hand model"; position: fixed; inset: 16px; z-index: 5;
+    display: grid; place-items: center; font-size: 22px;
+    border: 2px dashed var(--z); border-radius: 16px; background: rgba(23,35,59,.85);
+  }
+  #readout {
+    position: fixed; left: 24px; bottom: 24px;
+    display: grid; grid-template-columns: repeat(3, auto); gap: 32px; z-index: 2;
+  }
+  .angle span { display: block; font-size: 13px; color: var(--muted); }
+  .angle b { font-size: 34px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #controls {
+    position: fixed; top: 16px; right: 20px;
+    display: flex; gap: 8px; align-items: center; z-index: 2;
+  }
+  #controls button {
+    font: inherit; font-size: 14px; color: var(--text);
+    background: #22314f; border: 1px solid #3a4d73;
+    padding: 8px 14px; border-radius: 8px; cursor: pointer;
+  }
+  #controls button:hover { background: #2b3d61; }
+  #controls button:focus-visible { outline: 2px solid var(--z); outline-offset: 2px; }
+  #controls button[aria-pressed="true"] { background: var(--text); color: var(--ink); }
+  #planes { display: none; gap: 4px; }
+  body.flat #planes { display: flex; }
+  #flat { position: fixed; inset: 0; display: none; z-index: 1; }
+  body.flat #flat { display: block; }
+  body.flat canvas.three { display: none; }
+  #gen {
+    position: fixed; right: 24px; bottom: 24px; z-index: 2;
+    width: min(330px, calc(100vw - 48px));
+    background: rgba(23, 35, 59, 0.88); border: 1px solid #3a4d73;
+    border-radius: 12px; padding: 16px 18px;
+  }
+  #gen h2 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+  #gen .key { margin: 4px 0; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  #gen .key i { width: 18px; height: 4px; border-radius: 2px; background: var(--c); }
+  #gen .key i.dash { background: repeating-linear-gradient(90deg, var(--c) 0 5px, transparent 5px 8px); }
+  #gen dl { margin: 12px 0 8px; display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 14px; }
+  #gen dt { color: var(--muted); }
+  #gen dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  #verdict { margin: 0; font-size: 14px; }
+  @media (max-width: 760px) { #readout { bottom: 250px; } }
+  #roll b { color: var(--x); }
+  #pitch b { color: var(--y); }
+  #yaw b { color: var(--z); }
+</style>
+</head>
+<body>
+<div id="status"><div id="dot"></div><span id="msg">Connecting to tracker…</span></div>
+<p id="modelInfo">No hand model yet. Drop a .glb file here, or put hand.glb next to the script.</p>
+<div id="controls">
+  <div id="planes">
+    <button data-finger="2" aria-pressed="true">Motion</button>
+    <button data-finger="0" aria-pressed="false">Field</button>
+    <button data-finger="1" aria-pressed="false">Current</button>
+  </div>
+  <button id="arrowBtn" aria-pressed="false">Show arrows</button>
+  <button id="modeBtn">Switch to 2D</button>
+</div>
+<canvas id="flat"></canvas>
+<div id="gen">
+  <h2>Right-hand generator rule</h2>
+  <p class="key"><i style="--c: var(--z)"></i>Thumb: motion (v)</p>
+  <p class="key"><i style="--c: var(--x)"></i>Index: magnetic field (B)</p>
+  <p class="key"><i style="--c: var(--y)"></i>Middle: induced current (I)</p>
+  <p class="key"><i class="dash" style="--c: var(--pred)"></i>Predicted current: v × B</p>
+  <dl>
+    <dt>Angle between v and B</dt><dd id="angVB">–</dd>
+    <dt>Induced EMF (of max)</dt><dd id="emf">–</dd>
+    <dt>Middle finger vs v × B</dt><dd id="offI">–</dd>
+  </dl>
+  <p id="verdict">Show your right hand to start.</p>
+</div>
+<div id="readout">
+  <div class="angle" id="roll"><span>Roll · index (x)</span><b>0.0°</b></div>
+  <div class="angle" id="pitch"><span>Pitch · middle (y)</span><b>0.0°</b></div>
+  <div class="angle" id="yaw"><span>Yaw · thumb (z)</span><b>0.0°</b></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+const COLORS = { thumb: 0xef5a5f, index: 0x4fbf6a, middle: 0x4a93f5 };
+
+// Scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x17233b);
+renderer.domElement.classList.add("three");
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0.5, 6);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x1a2540, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+sun.position.set(3, 5, 4);
+scene.add(sun);
+
+const grid = new THREE.GridHelper(12, 24, 0x2b3b5c, 0x22314f);
+grid.position.y = -1.8;
+scene.add(grid);
+
+// Rotating object: palm plate + three finger axes
+const rig = new THREE.Group();
+scene.add(rig);
+
+const plate = new THREE.Mesh(
+  new THREE.BoxGeometry(1.4, 1.4, 0.35),
+  new THREE.MeshStandardMaterial({ color: 0xc9d3e6, roughness: 0.55, metalness: 0.1,
+                                  transparent: true, opacity: 0.3, depthWrite: false })
+);
+rig.add(plate);
+rig.visible = false;   // palm plate replaced by the hand
+
+function fingerAxis(dir, color, len = 2) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.4 });
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, len, 16), mat);
+  shaft.position.y = len / 2;
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.4, 20), mat);
+  tip.position.y = len + 0.2;
+  g.add(shaft, tip);
+  g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  return g;
+}
+// Finger arrows are separate from the plate: each follows its real finger
+const UP = new THREE.Vector3(0, 1, 0);
+const arrows = [COLORS.thumb, COLORS.index, COLORS.middle].map(c => {
+  const a = fingerAxis(UP, c);
+  scene.add(a);
+  return a;
+});
+// Predicted current I = v x B (amber). Its length = |v x B| = sin(angle).
+const predArrow = fingerAxis(UP, 0xf0b43c);
+predArrow.traverse(o => { if (o.material) { o.material.transparent = true; o.material.opacity = 0.85; } });
+scene.add(predArrow);
+const predNow = new THREE.Vector3(0, 1, 0);
+const fingerTarget = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
+const fingerNow = fingerTarget.map(v => v.clone());
+
+// Live data
+const target = new THREE.Quaternion();
+const el = {
+  dot: document.getElementById("dot"),
+  msg: document.getElementById("msg"),
+  yaw: document.querySelector("#yaw b"),
+  roll: document.querySelector("#roll b"),
+  pitch: document.querySelector("#pitch b"),
+};
+
+function setStatus(text, color) {
+  el.msg.textContent = text;
+  el.dot.style.background = color;
+}
+
+let busy = false;
+async function poll() {
+  if (busy) return;
+  busy = true;
+  try {
+    const r = await fetch("/rot", { cache: "no-store" });
+    const s = await r.json();
+    target.set(s.q[0], s.q[1], s.q[2], s.q[3]).normalize();
+    if (s.lm) { s.lm.forEach((p, i) => lmTarget[i].set(p[0], p[1], p[2])); lmReady = true; }
+    if (s.fingers) s.fingers.forEach((f, i) => fingerTarget[i].set(f[0], f[1], f[2]).normalize());
+    el.yaw.textContent = s.yaw.toFixed(1) + "°";
+    el.roll.textContent = s.roll.toFixed(1) + "°";
+    el.pitch.textContent = s.pitch.toFixed(1) + "°";
+    if (!s.hand) setStatus("No hand in view", "#8d9bb8");
+    else if (!s.locked) setStatus("Hold the axes pose or press c to lock", "#f0b43c");
+    else setStatus("Tracking", "#4fbf6a");
+  } catch (e) {
+    setStatus("Tracker not running. Start hand_rotation_3d.py", "#ef5a5f");
+  } finally {
+    busy = false;
+  }
+}
+setInterval(poll, 33);
+
+// ---------- 2D diagram view (textbook-style XYZ) ----------
+const flat = document.getElementById("flat");
+const ctx = flat.getContext("2d");
+let mode3D = true;
+let focus = 2;   // which finger gets the (x, y, z) box
+
+const FINGERS = [
+  { name: "Field B",   c: "#ef5a5f", v: new THREE.Vector3(1, 0, 0) },
+  { name: "Current I", c: "#4fbf6a", v: new THREE.Vector3(0, 1, 0) },
+  { name: "Motion v",  c: "#4a93f5", v: new THREE.Vector3(0, 0, 1) },
+];
+
+document.getElementById("modeBtn").addEventListener("click", e => {
+  mode3D = !mode3D;
+  document.body.classList.toggle("flat", !mode3D);
+  // hide/show directly so the two views can never stack
+  renderer.domElement.style.display = mode3D ? "block" : "none";
+  flat.style.display = mode3D ? "none" : "block";
+  e.target.textContent = mode3D ? "Switch to 2D" : "Switch to 3D";
+  document.getElementById("arrowBtn").style.display = mode3D ? "" : "none";   // arrows toggle is 3D-only
+  modelInfo.style.display = mode3D ? "" : "none";
+  resizeFlat();
+});
+document.querySelectorAll("#planes button").forEach(b => {
+  b.addEventListener("click", () => {
+    focus = Number(b.dataset.finger);
+    document.querySelectorAll("#planes button").forEach(x =>
+      x.setAttribute("aria-pressed", String(x === b)));
+  });
+});
+
+function resizeFlat() {
+  const dpr = Math.min(devicePixelRatio, 2);
+  flat.width = innerWidth * dpr;
+  flat.height = innerHeight * dpr;
+  flat.style.width = innerWidth + "px";
+  flat.style.height = innerHeight + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resizeFlat();
+
+// Diagram axes: X = toward you, Y = your right, Z = up (right-handed)
+// Three.js vector (x right, y up, z toward you) -> diagram [X, Y, Z]
+const toDiag = v => [v.z, v.x, v.y];
+
+let O, S;  // screen origin and scale
+function proj(X, Y, Z) {
+  // oblique projection: X goes down-left, Y right, Z up
+  return [O[0] + S * (-0.55 * X + 0.95 * Y),
+          O[1] + S * (0.42 * X + 0.16 * Y - 1.0 * Z)];
+}
+function line(a, b, color, width = 2, dash = []) {
+  const p = proj(...a), q = proj(...b);
+  ctx.setLineDash(dash);
+  ctx.strokeStyle = color; ctx.lineWidth = width;
+  ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+  ctx.setLineDash([]);
+}
+function head(a, b, color, size = 14) {
+  const p = proj(...a), q = proj(...b);
+  const ang = Math.atan2(q[1] - p[1], q[0] - p[0]);
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.moveTo(q[0], q[1]);
+  ctx.lineTo(q[0] - Math.cos(ang - 0.4) * size, q[1] - Math.sin(ang - 0.4) * size);
+  ctx.lineTo(q[0] - Math.cos(ang + 0.4) * size, q[1] - Math.sin(ang + 0.4) * size);
+  ctx.closePath(); ctx.fill();
+}
+function label(pt, text, color, dx = 0, dy = 0, size = 16) {
+  const p = proj(...pt);
+  ctx.fillStyle = color; ctx.font = `${size}px Sora, system-ui, sans-serif`;
+  ctx.fillText(text, p[0] + dx, p[1] + dy);
+}
+function planeQuad(corners) {
+  const pts = corners.map(c => proj(...c));
+  ctx.beginPath(); ctx.moveTo(...pts[0]);
+  pts.slice(1).forEach(p => ctx.lineTo(...p));
+  ctx.closePath();
+  ctx.fillStyle = "rgba(111, 207, 151, 0.07)"; ctx.fill();
+  ctx.strokeStyle = "rgba(111, 207, 151, 0.22)"; ctx.lineWidth = 1; ctx.stroke();
+}
+
+function drawFlat() {
+  const W = innerWidth, H = innerHeight;
+  O = [W / 2 - 20, H / 2 + 20];
+  S = Math.min(W, H) * 0.27;
+  ctx.fillStyle = "#17233b";          // solid background covers anything behind
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "left";
+
+  // Coordinate planes
+  const m = 1.3;
+  planeQuad([[-m, -m, 0], [m, -m, 0], [m, m, 0], [-m, m, 0]]);   // XY
+  planeQuad([[0, -m, -m], [0, m, -m], [0, m, m], [0, -m, m]]);   // YZ
+  planeQuad([[-m, 0, -m], [m, 0, -m], [m, 0, m], [-m, 0, m]]);   // XZ
+
+  // World axes
+  const axisC = "#c9d3e6", L = 1.55;
+  [[[L, 0, 0], "X  toward you"], [[0, L, 0], "Y  right"], [[0, 0, L], "Z  up"]]
+    .forEach(([end, name]) => {
+      line(end.map(v => -v * 0.6), end, axisC, 2);
+      head([0, 0, 0], end, axisC);
+      label(end, name, axisC, 10, 6, 15);
+    });
+  label([0, 0, 0], "O", axisC, -22, -8, 16);
+
+  // Finger vectors
+  const vecs = fingerNow.map(v => toDiag(v));
+
+  // Box + component path for the focused finger
+  const [a, b, c] = vecs[focus];
+  const col = FINGERS[focus].c, dash = [6, 6], box = "rgba(230, 236, 246, 0.55)";
+  const corners = [[0,0,0],[a,0,0],[0,b,0],[0,0,c],[a,b,0],[a,0,c],[0,b,c],[a,b,c]];
+  const edges = [[0,1],[0,2],[0,3],[1,4],[1,5],[2,4],[2,6],[3,5],[3,6],[4,7],[5,7],[6,7]];
+  edges.forEach(([i, j]) => line(corners[i], corners[j], box, 1.5, dash));
+  line([0,0,0], [a,0,0], col, 3);   // x part
+  line([a,0,0], [a,b,0], col, 3);   // y part
+  line([a,b,0], [a,b,c], col, 3);   // z part
+  label([a / 2, 0, 0], "x", col, -14, 16, 15);
+  label([a, b / 2, 0], "y", col, 0, 20, 15);
+  label([a, b, c / 2], "z", col, 8, 0, 15);
+
+  // Arrows: other fingers faded, focused finger on top
+  const order = [0, 1, 2].filter(i => i !== focus).concat(focus);
+  for (const i of order) {
+    ctx.globalAlpha = i === focus ? 1 : 0.35;
+    line([0, 0, 0], vecs[i], FINGERS[i].c, i === focus ? 4 : 3);
+    head([0, 0, 0], vecs[i], FINGERS[i].c, 16);
+    ctx.globalAlpha = 1;
+  }
+
+  // Predicted current v x B (dashed amber)
+  const pv = toDiag(predNow);
+  if (predNow.length() > 0.05) {
+    line([0, 0, 0], pv, "#f0b43c", 3, [8, 6]);
+    head([0, 0, 0], pv, "#f0b43c", 14);
+  }
+
+  // Point + coordinates
+  const P = proj(a, b, c);
+  ctx.fillStyle = "#e6ecf6";
+  ctx.beginPath(); ctx.arc(P[0], P[1], 5, 0, Math.PI * 2); ctx.fill();
+  label([a, b, c], `${FINGERS[focus].name} (${a.toFixed(2)}, ${b.toFixed(2)}, ${c.toFixed(2)})`,
+        "#e6ecf6", 12, -10, 16);
+}
+
+// ---------- Right-hand generator rule physics ----------
+const gen = {
+  ang: document.getElementById("angVB"),
+  emf: document.getElementById("emf"),
+  off: document.getElementById("offI"),
+  verdict: document.getElementById("verdict"),
+};
+const deg = r => (r * 180 / Math.PI).toFixed(0) + "°";
+let lastPanel = 0;
+
+function updateGenerator() {
+  const B = fingerNow[0], I = fingerNow[1], v = fingerNow[2];
+  predNow.crossVectors(v, B);              // I = v x B (both unit, so |I| = sin angle)
+  const mag = predNow.length();
+
+  if (mag > 1e-3) {
+    predArrow.visible = true;
+    predArrow.quaternion.setFromUnitVectors(UP, predNow.clone().normalize());
+    predArrow.scale.set(1, Math.max(mag, 0.05), 1);   // shorter when EMF is small
+  } else {
+    predArrow.visible = false;
+  }
+
+  const now = performance.now();
+  if (now - lastPanel < 100) return;       // update text 10x per second
+  lastPanel = now;
+
+  const angVB = v.angleTo(B);
+  gen.ang.textContent = deg(angVB);
+  gen.emf.textContent = Math.round(mag * 100) + "%";
+
+  if (mag < 0.15) {
+    gen.off.textContent = "–";
+    gen.verdict.textContent = "Almost no current: motion is nearly parallel to the field.";
+    gen.verdict.style.color = "var(--muted)";
+    return;
+  }
+  const off = I.angleTo(predNow);
+  gen.off.textContent = deg(off) + " off";
+  if (off < 25 * Math.PI / 180) {
+    gen.verdict.textContent = "Your middle finger matches the induced current.";
+    gen.verdict.style.color = "var(--y)";
+  } else if (off > 155 * Math.PI / 180) {
+    gen.verdict.textContent = "Current points the opposite way. Check you are using your right hand.";
+    gen.verdict.style.color = "var(--x)";
+  } else {
+    gen.verdict.textContent = "Bend your middle finger toward the amber arrow.";
+    gen.verdict.style.color = "var(--pred)";
+  }
+}
+
+// ---------- Hand: rigged model (if loaded) or joint skeleton ----------
+const lmTarget = Array.from({ length: 21 }, () => new THREE.Vector3());
+const LM = Array.from({ length: 21 }, () => new THREE.Vector3());
+let lmReady = false;
+
+// Finger arrows are hidden by default; the hand replaces them
+let showArrows = false;
+arrows.forEach(a => a.visible = false);
+document.getElementById("arrowBtn").addEventListener("click", e => {
+  showArrows = !showArrows;
+  arrows.forEach(a => a.visible = showArrows);
+  e.target.setAttribute("aria-pressed", String(showArrows));
+  e.target.textContent = showArrows ? "Hide arrows" : "Show arrows";
+});
+
+// Skeleton fallback: 21 joints + bones, physics fingers colored
+const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],
+  [11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
+const mat = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5 });
+const M_NEUTRAL = mat(0xc9d3e6), M_THUMB = mat(COLORS.middle), M_INDEX = mat(COLORS.thumb), M_MIDDLE = mat(COLORS.index);
+// (COLORS names are legacy: .thumb = red/x/index, .index = green/y/middle, .middle = blue/z/thumb)
+const inFinger = ([a, b], lo) => b === a + 1 && a >= lo && b <= lo + 3;
+const segMat = c => inFinger(c, 1) ? M_THUMB : inFinger(c, 5) ? M_INDEX : inFinger(c, 9) ? M_MIDDLE : M_NEUTRAL;
+const skel = new THREE.Group();
+scene.add(skel);
+const joints = LM.map(() => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 12), M_NEUTRAL); skel.add(m); return m; });
+const sticks = CONNECTIONS.map(c => { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1, 12), segMat(c)); skel.add(m); return m; });
+const SKEL_SCALE = 18, SKEL_OFFSET = new THREE.Vector3(0, -1.3, 0);
+
+function updateSkeleton() {
+  const pts = LM.map(p => p.clone().sub(LM[0]).multiplyScalar(SKEL_SCALE).add(SKEL_OFFSET));
+  pts.forEach((p, i) => joints[i].position.copy(p));
+  CONNECTIONS.forEach(([a, b], k) => {
+    const d = pts[b].clone().sub(pts[a]), len = d.length(), st = sticks[k];
+    st.position.copy(pts[a]).addScaledVector(d, 0.5);
+    st.scale.set(1, Math.max(len, 1e-3), 1);
+    if (len > 1e-6) st.quaternion.setFromUnitVectors(UP, d.normalize());
+  });
+}
+
+// ----- Rigged model retargeting -----
+const modelInfo = document.getElementById("modelInfo");
+const FINGER_RE = { thumb: /thumb/i, index: /index|pointer/i, middle: /middle/i, ring: /ring/i, pinky: /pinky|little|small/i };
+const FINGER_LM = { thumb: [1,2,3,4], index: [5,6,7,8], middle: [9,10,11,12], ring: [13,14,15,16], pinky: [17,18,19,20] };
+const SKIP_RE = /meta|carpal|end|tip|nub|null|0?4([._\s-]?[lr])?$/i;
+const RIGHT_RE = /right|[._\s-]r$|^r[._\s-]|[._]r[._]/i;
+let handModel = null, handRig = null;
+
+const depthOf = o => { let d = 0; while (o.parent) { d++; o = o.parent; } return d; };
+const wpos = o => o.getWorldPosition(new THREE.Vector3());
+const wquat = o => o.getWorldQuaternion(new THREE.Quaternion());
+
+function palmQuat(w, i, m, p) {
+  // same palm basis for landmarks and for model bones: y wrist->middle, x pinky->index
+  const y = m.clone().sub(w).normalize();
+  const x = i.clone().sub(p).normalize();
+  const z = new THREE.Vector3().crossVectors(x, y).normalize();
+  x.crossVectors(y, z).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+
+function buildRig(root) {
+  let bones = [];
+  root.traverse(o => { if (o.isBone) bones.push(o); });
+  const rightSide = bones.filter(b => RIGHT_RE.test(b.name));
+  if (rightSide.some(b => FINGER_RE.index.test(b.name))) bones = rightSide;   // two-handed rig: use right
+
+  const chains = {};
+  for (const [f, re] of Object.entries(FINGER_RE)) {
+    const list = bones.filter(b => re.test(b.name) && !SKIP_RE.test(b.name))
+                      .sort((a, b) => depthOf(a) - depthOf(b));
+    if (list.length >= 3) chains[f] = list.slice(0, 3);
+  }
+  const side = chains.pinky || chains.ring;
+  if (!chains.index || !chains.middle || !side) return null;
+
+  // wrist = bone named hand/wrist above the fingers, else the common parent of index + pinky/ring
+  let wrist = null;
+  for (let o = chains.middle[0].parent; o && o.isBone; o = o.parent) {
+    if (/hand|wrist/i.test(o.name) && !Object.values(FINGER_RE).some(r => r.test(o.name))) { wrist = o; break; }
+  }
+  if (!wrist) {
+    const up = new Set();
+    for (let o = chains.index[0].parent; o; o = o.parent) up.add(o);
+    for (let o = side[0].parent; o; o = o.parent) if (up.has(o)) { wrist = o; break; }
+  }
+  if (!wrist || !wrist.parent) return null;
+
+  root.updateMatrixWorld(true);
+  const rest = new Map();
+  const store = (b, next) => {
+    const q = wquat(b);
+    const child = next || b.children.find(c => c.isBone);
+    const dir = child ? wpos(child).sub(wpos(b)) : new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+    rest.set(b, { local: b.quaternion.clone(), world: q,
+                  dirLocal: dir.normalize().applyQuaternion(q.clone().invert()) });
+  };
+  store(wrist);
+  for (const f in chains) chains[f].forEach((b, k) => store(b, chains[f][k + 1]));
+
+  const sideLm = chains.pinky ? 17 : 13;
+  const palmRest = palmQuat(wpos(wrist), wpos(chains.index[0]), wpos(chains.middle[0]), wpos(side[0]));
+  return { wrist, chains, rest, palmRest, sideLm };
+}
+
+function aimBone(bone, r, targetDir) {
+  bone.quaternion.copy(r.local);
+  bone.updateMatrixWorld(true);
+  const wq = wquat(bone);
+  const cur = r.dirLocal.clone().applyQuaternion(wq);
+  const newW = new THREE.Quaternion().setFromUnitVectors(cur, targetDir).multiply(wq);
+  bone.quaternion.copy(wquat(bone.parent).invert().multiply(newW));
+  bone.updateMatrixWorld(true);
+}
+
+function updateRig() {
+  const R = handRig, side = R.sideLm;
+  // 1) whole hand: palm orientation
+  const palmNow = palmQuat(LM[0], LM[5], LM[9], LM[side]);
+  const wr = R.rest.get(R.wrist);
+  const worldQ = palmNow.multiply(R.palmRest.clone().invert()).multiply(wr.world);
+  R.wrist.quaternion.copy(wquat(R.wrist.parent).invert().multiply(worldQ));
+  R.wrist.updateMatrixWorld(true);
+  // 2) each finger bone points from its joint to the next joint
+  for (const f in R.chains) {
+    const ids = FINGER_LM[f];
+    R.chains[f].forEach((b, k) => {
+      const dir = LM[ids[k + 1]].clone().sub(LM[ids[k]]);
+      if (dir.lengthSq() > 1e-10) aimBone(b, R.rest.get(b), dir.normalize());
+    });
+  }
+}
+
+const loader = new THREE.GLTFLoader();
+function loadModel(url, label, quiet) {
+  loader.load(url, gltf => {
+    const model = gltf.scene;
+    // fit to view
+    const box = new THREE.Box3().setFromObject(model);
+    model.scale.setScalar(3.5 / box.getSize(new THREE.Vector3()).length());
+    box.setFromObject(model);
+    model.position.sub(box.getCenter(new THREE.Vector3()));
+    model.traverse(o => { if (o.isSkinnedMesh) o.frustumCulled = false; });
+    scene.add(model);
+    const r = buildRig(model);
+    if (!r) {
+      scene.remove(model);
+      modelInfo.textContent = `${label}: no finger bones found (need names with thumb/index/middle/ring/pinky). Showing skeleton.`;
+      return;
+    }
+    if (handModel) scene.remove(handModel);
+    handModel = model; handRig = r;
+    skel.visible = false;
+    modelInfo.textContent = `Model: ${label} (wrist bone: ${r.wrist.name})`;
+  }, undefined, () => {
+    if (!quiet) modelInfo.textContent = `Could not load ${label}. Use a .glb file.`;
+  });
+}
+loadModel("/hand.glb", "hand.glb", true);   // auto-load if it sits next to the script
+
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.add("dragging"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+addEventListener("drop", e => {
+  e.preventDefault(); document.body.classList.remove("dragging");
+  const file = e.dataTransfer.files[0];
+  if (file) loadModel(URL.createObjectURL(file), file.name, false);
+});
+
+// Render loop
+function animate() {
+  requestAnimationFrame(animate);
+  rig.quaternion.slerp(target, 0.25);  // smooth follow (palm plate)
+  fingerNow.forEach((v, i) => {
+    v.lerp(fingerTarget[i], 0.25).normalize();
+    arrows[i].quaternion.setFromUnitVectors(UP, v);
+  });
+  updateGenerator();
+  if (lmReady) {
+    LM.forEach((p, i) => p.lerp(lmTarget[i], 0.35));
+    if (mode3D) { if (handRig) updateRig(); else updateSkeleton(); }   // hand is 3D-only
+  }
+  if (mode3D) renderer.render(scene, camera);
+  else drawFlat();
+}
+animate();
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  resizeFlat();
+});
+</script>
+</body>
+</html>
