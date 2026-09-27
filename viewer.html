@@ -457,7 +457,8 @@ function updateSkeleton() {
 const modelInfo = document.getElementById("modelInfo");
 const FINGER_RE = { thumb: /thumb/i, index: /index|pointer/i, middle: /middle/i, ring: /ring/i, pinky: /pinky|little|small/i };
 const FINGER_LM = { thumb: [1,2,3,4], index: [5,6,7,8], middle: [9,10,11,12], ring: [13,14,15,16], pinky: [17,18,19,20] };
-const SKIP_RE = /meta|carpal|end|tip|nub|null|0?4([._\s-]?[lr])?$/i;
+// also skip IK/control helpers and metacarpal "base" bones (e.g. index_Ctrl_01.R, index_base.R)
+const SKIP_RE = /meta|carpal|base|ctrl|control|(^|[._\s-])ik([._\s-]|$)|pole|target|end|tip|nub|null|0?4([._\s-]?[lr])?$/i;
 const RIGHT_RE = /right|[._\s-]r$|^r[._\s-]|[._]r[._]/i;
 let handModel = null, handRig = null;
 
@@ -490,9 +491,13 @@ function buildRig(root) {
   if (!chains.index || !chains.middle || !side) return null;
 
   // wrist = bone named hand/wrist above the fingers, else the common parent of index + pinky/ring
+  // (it must also be above the thumb and pinky/ring chains, so helper bones like hand.R.001 are skipped)
+  const above = b => { const s = new Set(); for (let o = b.parent; o; o = o.parent) s.add(o); return s; };
+  const mustCover = [side[0], chains.thumb && chains.thumb[0]].filter(Boolean).map(above);
   let wrist = null;
   for (let o = chains.middle[0].parent; o && o.isBone; o = o.parent) {
-    if (/hand|wrist/i.test(o.name) && !Object.values(FINGER_RE).some(r => r.test(o.name))) { wrist = o; break; }
+    if (/hand|wrist/i.test(o.name) && !Object.values(FINGER_RE).some(r => r.test(o.name))
+        && mustCover.every(s => s.has(o))) { wrist = o; break; }
   }
   if (!wrist) {
     const up = new Set();
@@ -555,7 +560,14 @@ function loadModel(url, label, quiet) {
     model.scale.setScalar(3.5 / box.getSize(new THREE.Vector3()).length());
     box.setFromObject(model);
     model.position.sub(box.getCenter(new THREE.Vector3()));
-    model.traverse(o => { if (o.isSkinnedMesh) o.frustumCulled = false; });
+    model.traverse(o => {
+      if (o.isSkinnedMesh) o.frustumCulled = false;
+      // renderer outputs linear (default), so show colour textures as authored instead of sRGB-decoded (too dark)
+      if (o.isMesh) [].concat(o.material).forEach(m => {
+        if (m.map) { m.map.encoding = THREE.LinearEncoding; m.map.needsUpdate = true; }
+        if (m.emissiveMap) { m.emissiveMap.encoding = THREE.LinearEncoding; m.emissiveMap.needsUpdate = true; }
+      });
+    });
     scene.add(model);
     const r = buildRig(model);
     if (!r) {
