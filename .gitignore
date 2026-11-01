@@ -1,5 +1,27 @@
 venv/
-gesture_data.csv
-confusion_matrix.png
 __pycache__/
 *.pyc
+
+# Generated training artifacts. gesture_data.csv and gesture_model.pkl are
+# deliberately NOT ignored: the model is committed, so the data that produced
+# it has to be too, or nobody can reproduce or retrain it.
+confusion_matrix*.png
+model_comparison.txt
+
+# Pre-handedness-normalization dataset, archived by collect_gestures.py.
+# Incompatible feature transform; kept locally, not worth versioning.
+gesture_data_pre_handedness.csv
+
+# Rendered walkthrough video of collect_poses.py (large; regenerate instead of versioning).
+collect_guide.mp4
+
+# Archived datasets from before the fresh restart (old label names; not used for training).
+old_data/
+
+# Diagnostics recordings from rotate.py (l key) and older ad-hoc logs.
+debug_logs/
+thumb_debug.csv
+bones_debug.csv
+
+# Generated comparison reports for other datasets (regenerate with train_classifier.py).
+model_comparison_*.txt

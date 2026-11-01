@@ -2,3 +2,6 @@ opencv-python
 mediapipe==0.10.14
 scipy
 numpy
+# pose classifier: same versions that train pose_model.pkl, so the pickle loads
+scikit-learn==1.5.1
+joblib==1.4.2

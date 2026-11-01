@@ -66,30 +66,53 @@
   #flat { position: fixed; inset: 0; display: none; z-index: 1; }
   body.flat #flat { display: block; }
   body.flat canvas.three { display: none; }
-  #gen {
+  #gen, #wirePanel {
     position: fixed; right: 24px; bottom: 24px; z-index: 2;
     width: min(330px, calc(100vw - 48px));
     background: rgba(23, 35, 59, 0.88); border: 1px solid #3a4d73;
     border-radius: 12px; padding: 16px 18px;
   }
-  #gen h2 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
-  #gen .key { margin: 4px 0; font-size: 13px; display: flex; align-items: center; gap: 8px; }
-  #gen .key i { width: 18px; height: 4px; border-radius: 2px; background: var(--c); }
+  #gen h2, #wirePanel h2 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+  #gen .key, #wirePanel .key { margin: 4px 0; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  #gen .key i, #wirePanel .key i { width: 18px; height: 4px; border-radius: 2px; background: var(--c); }
   #gen .key i.dash { background: repeating-linear-gradient(90deg, var(--c) 0 5px, transparent 5px 8px); }
-  #gen dl { margin: 12px 0 8px; display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 14px; }
-  #gen dt { color: var(--muted); }
-  #gen dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  #gen dl, #wirePanel dl { margin: 12px 0 8px; display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 14px; }
+  #gen dt, #wirePanel dt { color: var(--muted); }
+  #gen dd, #wirePanel dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
   #verdict { margin: 0; font-size: 14px; }
   #hold { margin-top: 10px; display: none; font-size: 13px; color: var(--muted); }
   #hold.on { display: block; }
   #hold.locked { color: var(--y); font-weight: 600; }
   @media (max-width: 760px) { #readout { bottom: 250px; } }
+  /* Viewer states: 0 idle (hand only), 1 Fleming, 2 wire */
+  body.mode0 #gen, body.mode0 #readout, body.mode2 #gen, body.mode2 #readout { display: none; }
+  #wirePanel { display: none; }
+  body.mode2 #wirePanel { display: block; }
+  #gen, #wirePanel { transition: opacity .12s linear; }
+  #wirePanel .formula { font-size: 22px; font-weight: 600; margin: 10px 0 6px; letter-spacing: .02em; }
+  #wirePanel p { margin: 6px 0; font-size: 14px; }
+  #wirePanel .muted { color: var(--muted); font-size: 13px; }
+  #banner {
+    position: fixed; top: 22%; left: 50%; transform: translate(-50%, -50%); z-index: 3;
+    font-size: 26px; font-weight: 600; padding: 10px 22px; border-radius: 12px;
+    background: rgba(23, 35, 59, 0.88); border: 1px solid #3a4d73;
+    opacity: 0; transition: opacity .35s ease; pointer-events: none; white-space: nowrap;
+  }
+  #banner.on { opacity: 1; }
+  #switch {
+    position: fixed; top: 76px; left: 24px; z-index: 2; display: none;
+    font-size: 13px; color: var(--muted); width: 220px;
+  }
+  #switch.on { display: block; }
+  #switch .bar { margin-top: 5px; height: 6px; border-radius: 3px; background: #22314f; overflow: hidden; }
+  #switch .bar i { display: block; height: 100%; width: 0; background: var(--pred); }
+  #trigger { position: fixed; top: 22px; right: 260px; z-index: 2; font-size: 13px; color: var(--muted); }
   #roll b { color: var(--x); }
   #pitch b { color: var(--y); }
   #yaw b { color: var(--z); }
 </style>
 </head>
-<body>
+<body class="mode0">
 <div id="status"><div id="dot"></div><span id="msg">Connecting to tracker…</span></div>
 <p id="modelInfo">No hand model yet. Drop a .glb file here, or put hand.glb next to the script.</p>
 <div id="controls">
@@ -111,6 +134,20 @@
   <p id="verdict">Show your right hand to start.</p>
   <div id="hold"><span></span></div>
 </div>
+<div id="wirePanel" class="panel">
+  <h2>Right-hand grip rule (straight wire)</h2>
+  <p class="key"><i style="--c: var(--y)"></i>Thumb: current (I) along the wire</p>
+  <p class="key"><i style="--c: var(--x)"></i>Curled fingers: magnetic field (B)</p>
+  <p class="formula">B = μ₀I / 2πr</p>
+  <p class="muted">The field circles the wire and gets weaker further out (r).</p>
+  <dl>
+    <dt>Current I points</dt><dd id="wireDir">–</dd>
+  </dl>
+  <p id="wireNote">Seen from the tip of I, B circles anticlockwise.</p>
+</div>
+<div id="banner"></div>
+<div id="switch"><span></span><div class="bar"><i></i></div></div>
+<div id="trigger"></div>
 <div id="readout">
   <div class="angle" id="roll"><span>Roll · index (x)</span><b>0.0°</b></div>
   <div class="angle" id="pitch"><span>Pitch · middle (y)</span><b>0.0°</b></div>
@@ -251,6 +288,32 @@ function setStatus(text, color) {
   el.dot.style.background = color;
 }
 
+// Viewer state from the pose classifier (rotate.py): 0 idle, 1 Fleming, 2 wire
+const MODE_NAMES = ["Idle", "Fleming generator rule", "Wire: right-hand grip rule"];
+let viewMode = 0, fade = 1, modelReady = true, trigger = "hold";
+const bannerEl = document.getElementById("banner");
+const switchEl = document.getElementById("switch");
+const triggerEl = document.getElementById("trigger");
+let bannerTimer = 0;
+function setViewMode(m) {
+  if (m === viewMode) return;
+  viewMode = m;
+  document.body.classList.remove("mode0", "mode1", "mode2");
+  document.body.classList.add("mode" + m);
+  bannerEl.textContent = MODE_NAMES[m];
+  bannerEl.classList.add("on");
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => bannerEl.classList.remove("on"), 1300);
+}
+function updateSwitchUI(s) {
+  const on = s.candidate !== null && s.candidate !== undefined && s.progress > 0;
+  switchEl.classList.toggle("on", on);
+  if (on) {
+    switchEl.querySelector("span").textContent = "Switching to " + ["Idle", "Fleming", "Wire"][s.candidate] + "…";
+    switchEl.querySelector("i").style.width = Math.round(s.progress * 100) + "%";
+  }
+}
+
 let busy = false;
 async function poll() {
   if (busy) return;
@@ -263,15 +326,25 @@ async function poll() {
     if (s.fingers) s.fingers.forEach((f, i) => fingerTarget[i].set(f[0], f[1], f[2]).normalize());
     hidden = s.hand && s.hidden ? s.hidden : [false, false, false];
     handSeen = !!s.hand;
+    if (typeof s.mode === "number") setViewMode(s.mode);
+    fade = typeof s.fade === "number" ? s.fade : 1;
+    modelReady = s.model !== false;
+    trigger = s.trigger || "hold";
+    triggerEl.textContent = `Trigger: ${trigger} (t in camera window)`;
+    updateSwitchUI(s);
     const shown = a => clean ? Math.round(magnet(a)) + "°" : a.toFixed(1) + "°";
     el.yaw.textContent = shown(s.yaw);
     el.roll.textContent = shown(s.roll);
     el.pitch.textContent = shown(s.pitch);
-    if (!s.hand) setStatus("No hand in view", "#8d9bb8");
-    else if (!s.locked) setStatus("Hold the axes pose or press c to lock", "#f0b43c");
-    else setStatus("Tracking", "#4fbf6a");
+    if (!modelReady) setStatus("No pose model (pose_model.pkl): Idle only. Keys 0/1/2 in the camera window", "#ef5a5f");
+    else if (s.left) setStatus("Left hand seen: this viewer is right-hand only", "#f0b43c");
+    else if (!s.hand) setStatus("No hand in view", "#8d9bb8");
+    else if (viewMode === 0) setStatus("Show a pose: Fleming (thumb + index + middle) or a fist with the thumb out", "#8d9bb8");
+    else if (fade < 1) setStatus("Pose released…", "#f0b43c");
+    else if (viewMode === 1) setStatus("Fleming: tracking", "#4fbf6a");
+    else setStatus("Wire: tracking", "#4fbf6a");
   } catch (e) {
-    setStatus("Tracker not running. Start hand_rotation_3d.py", "#ef5a5f");
+    setStatus("Tracker not running. Start rotate.py", "#ef5a5f");
   } finally {
     busy = false;
   }
@@ -357,6 +430,7 @@ function planeQuad(corners) {
 
 function drawFlat() {
   const W = innerWidth, H = innerHeight;
+  if (viewMode !== 1) return drawFlatOther(W, H);
   O = [W / 2 - 20, H / 2 + 20];
   S = Math.min(W, H) * 0.27;
   ctx.fillStyle = "#17233b";          // solid background covers anything behind
@@ -399,6 +473,83 @@ function drawFlat() {
     const name = FINGERS[i].name + (hidden[i] ? " (hidden)" : "");
     tipLabel(v, `${name} (${v.map(n => n.toFixed(2)).join(", ")})`, FINGERS[i].c);
   });
+}
+
+// 2D for idle (axes only) and wire (wire + field rings, with a front view when I points at you)
+function drawFlatOther(W, H) {
+  O = [W / 2 - 20, H / 2 + 20];
+  S = Math.min(W, H) * 0.27;
+  ctx.fillStyle = "#17233b";
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "left";
+  const m = 1.3, axisC = "#c9d3e6", L = 1.55;
+  planeQuad([[-m, -m, 0], [m, -m, 0], [m, m, 0], [-m, m, 0]]);
+  planeQuad([[0, -m, -m], [0, m, -m], [0, m, m], [0, -m, m]]);
+  planeQuad([[-m, 0, -m], [m, 0, -m], [m, 0, m], [-m, 0, m]]);
+  [[[L, 0, 0], "X  toward you"], [[0, L, 0], "Y  right"], [[0, 0, L], "Z  up"]].forEach(([end, name]) => {
+    line(end.map(v => -v * 0.6), end, axisC, 2);
+    head([0, 0, 0], end, axisC);
+    label(end, name, axisC, 10, 6, 15);
+  });
+  if (viewMode === 0) {
+    ctx.fillStyle = "#8d9bb8"; ctx.font = "16px Sora, system-ui, sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("Show a pose to see its diagram", W / 2, H - 60);
+    ctx.textAlign = "left";
+    return;
+  }
+  const I = wireDir, a = 0.25 + 0.75 * fade;
+  ctx.globalAlpha = a;
+  const Id = toDiag(I);
+  line(Id.map(v => -v * 1.5), Id.map(v => v * 1.5), "#9aa6bd", 7);          // the wire
+  line([0, 0, 0], Id.map(v => v * 1.25), "#4fbf6a", 4);
+  head([0, 0, 0], Id.map(v => v * 1.25), "#4fbf6a", 18);
+  tipLabel(Id.map(v => v * 1.25), "Current I", "#4fbf6a");
+  // field rings in the plane perpendicular to I, arrows along I x r
+  const u = new THREE.Vector3(1, 0, 0);
+  if (Math.abs(u.dot(I)) > 0.9) u.set(0, 1, 0);
+  u.addScaledVector(I, -u.dot(I)).normalize();
+  const w = new THREE.Vector3().crossVectors(I, u);
+  [0.45, 0.8, 1.15].forEach((r, k) => {
+    ctx.globalAlpha = a * [1, 0.75, 0.5][k];
+    const pts = [];
+    for (let i = 0; i <= 64; i++) {
+      const t = i / 64 * Math.PI * 2;
+      pts.push(toDiag(u.clone().multiplyScalar(r * Math.cos(t)).addScaledVector(w, r * Math.sin(t))));
+    }
+    for (let i = 0; i < 64; i++) line(pts[i], pts[i + 1], "#ef5a5f", 2);
+    for (let j = 0; j < 3; j++) {
+      const t = j / 3 * Math.PI * 2 + k * 0.6;
+      const p = u.clone().multiplyScalar(r * Math.cos(t)).addScaledVector(w, r * Math.sin(t));
+      const tangent = new THREE.Vector3().crossVectors(I, p).normalize().multiplyScalar(0.12);
+      head(toDiag(p.clone().sub(tangent)), toDiag(p.clone().add(tangent)), "#ef5a5f", 13);
+    }
+  });
+  ctx.globalAlpha = a;
+  tipLabel(toDiag(w.clone().multiplyScalar(1.15)), "Field B", "#ef5a5f");
+  // textbook front view: current toward you = dot, away = cross; B anticlockwise / clockwise
+  if (Math.abs(I.z) > 0.85) {
+    const cx = 110, cy = H - 150, R = 52, toward = I.z > 0;
+    ctx.strokeStyle = "#ef5a5f"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+    for (let j = 0; j < 4; j++) {          // arrowheads: anticlockwise on screen when toward you
+      const t = j * Math.PI / 2, px = cx + R * Math.cos(t), py = cy - R * Math.sin(t);
+      const dir = toward ? 1 : -1, tx = -Math.sin(t) * dir, ty = -Math.cos(t) * dir;
+      ctx.fillStyle = "#ef5a5f"; ctx.beginPath();
+      ctx.moveTo(px + tx * 9, py + ty * 9);
+      ctx.lineTo(px - tx * 5 - ty * 6, py - ty * 5 + tx * 6);
+      ctx.lineTo(px - tx * 5 + ty * 6, py - ty * 5 - tx * 6);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.strokeStyle = "#4fbf6a"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(cx, cy, 14, 0, Math.PI * 2); ctx.stroke();
+    if (toward) { ctx.fillStyle = "#4fbf6a"; ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI * 2); ctx.fill(); }
+    else { ctx.beginPath(); ctx.moveTo(cx - 9, cy - 9); ctx.lineTo(cx + 9, cy + 9);
+           ctx.moveTo(cx + 9, cy - 9); ctx.lineTo(cx - 9, cy + 9); ctx.stroke(); }
+    ctx.fillStyle = "#c9d3e6"; ctx.font = "14px Sora, system-ui, sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(toward ? "Front view: I toward you (⊙)" : "Front view: I away from you (⊗)", cx + 10, cy + R + 28);
+    ctx.textAlign = "left";
+  }
+  ctx.globalAlpha = 1;
 }
 
 // label just past an arrow tip, pushed outward so it doesn't sit on the arrow
@@ -519,15 +670,17 @@ function tagSpot(obj, dir, scaleY) {
 }
 
 function updateArrows3D() {
+  const show = lmReady && viewMode === 1;
   arrows.forEach((a, i) => {
-    a.visible = lmReady;
+    a.visible = show;
     a.position.copy(fingertipWorld(i));
-    a.traverse(o => { if (o.material) { o.material.transparent = true; o.material.opacity = hidden[i] ? 0.35 : 1; } });
+    a.traverse(o => { if (o.material) { o.material.transparent = true; o.material.opacity = (hidden[i] ? 0.35 : 1) * fade; } });
     const text = FINGERS[i].name + (hidden[i] ? " (hidden)" : "");
     if (tags[i].textContent !== text) tags[i].textContent = text;
     tags[i].style.borderStyle = hidden[i] ? "dashed" : "solid";
   });
-  if (!lmReady) predArrow.visible = false;
+  if (!show) predArrow.visible = false;
+  predArrow.traverse(o => { if (o.material) o.material.opacity = 0.85 * fade; });
   predArrow.position.copy(arrows[1].position);
 
   const spots = arrows.map((a, i) => tagSpot(a, fingerShow[i], 1));
@@ -546,6 +699,115 @@ function updateArrows3D() {
     tags[i].style.display = s ? "" : "none";
     if (s) tags[i].style.transform = `translate(${s[0]}px, ${s[1]}px) translate(-50%, -50%)`;
   });
+}
+
+// ---------- Wire (state 2): right-hand grip rule ----------
+// The wire runs through the curled fingers along the thumb; thumb = current I (green, as the
+// current is in the Fleming view), curled fingers = field B (red, as the field is there too).
+const wireGroup = new THREE.Group();
+scene.add(wireGroup);
+wireGroup.visible = false;
+const WIRE_LEN = 7;
+const wireMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, WIRE_LEN, 24),
+  new THREE.MeshStandardMaterial({ color: 0xaab4c6, roughness: 0.3, metalness: 0.7, transparent: true }));
+wireGroup.add(wireMesh);
+const currentArrow = fingerAxis(UP, 0x4fbf6a);
+currentArrow.scale.set(ARROW_SCALE * 2.6, ARROW_SCALE * 0.9, ARROW_SCALE * 2.6);   // wider than the wire so it shows
+currentArrow.position.y = 1.05;
+wireGroup.add(currentArrow);
+const RING_RADII = [0.5, 0.85, 1.2], RING_Y = -1.35, RING_HEADS = 4;
+const ringParts = RING_RADII.map((r, k) => {
+  const m = new THREE.MeshStandardMaterial({ color: 0xef5a5f, roughness: 0.5, transparent: true });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.022, 8, 96), m);
+  ring.rotation.x = Math.PI / 2;            // torus lies in the plane perpendicular to the wire
+  ring.position.y = RING_Y;
+  wireGroup.add(ring);
+  const heads = Array.from({ length: RING_HEADS }, () => {
+    const c = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.2, 14), m);
+    wireGroup.add(c);
+    return c;
+  });
+  return { r, ring, heads, mat: m, base: [1, 0.7, 0.45][k] };
+});
+const wireDir = new THREE.Vector3(0, 1, 0);       // shown direction of I (scene coords)
+let wireSnap = -1;
+const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map(v => new THREE.Vector3(...v));
+const SIX_NAMES = ["right", "left", "up", "down", "toward you", "away from you"];
+const wireTags = [["Current I", "#4fbf6a"], ["Field B", "#ef5a5f"]].map(([text, c]) => {
+  const d = document.createElement("div");
+  d.className = "tag"; d.textContent = text; d.style.color = c; d.style.display = "none";
+  document.body.appendChild(d);
+  return d;
+});
+const wirePanel = { dir: document.getElementById("wireDir"), note: document.getElementById("wireNote"),
+                    el: document.getElementById("wirePanel") };
+
+function fistCenter() {   // middle of the curled fingers, in scene coordinates
+  const ids = [5, 9, 13, 17, 6, 10, 14, 18];
+  if (handRig) {
+    const bones = ["index", "middle", "ring", "pinky"].flatMap(f => (handRig.chains[f] || []).slice(0, 2));
+    if (bones.length) return bones.reduce((acc, b) => acc.add(wpos(b)), new THREE.Vector3()).divideScalar(bones.length);
+  }
+  return ids.reduce((acc, i) => acc.add(joints[i].position), new THREE.Vector3()).divideScalar(ids.length);
+}
+
+let lastWirePanel = 0;
+function updateWire() {
+  wireGroup.visible = lmReady && viewMode === 2;
+  wireTags.forEach(t => { t.style.display = "none"; });
+  if (!wireGroup.visible) { wireSnap = -1; return; }
+  // direction of I = thumb direction from the finger-shape tracker (not the classifier)
+  let targetDir = fingerNow[2].clone();
+  if (clean && !hidden[2]) {
+    let best = 0;
+    SIX.forEach((a, k) => { if (a.dot(targetDir) > SIX[best].dot(targetDir)) best = k; });
+    if (wireSnap < 0 || SIX[best].dot(targetDir) > SIX[wireSnap].dot(targetDir) + 0.15) wireSnap = best;
+    targetDir = SIX[wireSnap].clone();
+  } else if (!clean) wireSnap = -1;
+  if (!hidden[2]) turnToward(wireDir, targetDir, TURN_RATE);
+  wireGroup.position.copy(fistCenter());
+  wireGroup.quaternion.setFromUnitVectors(UP, wireDir);
+
+  // field arrowheads circulate along I x r (anticlockwise seen from the tip of I)
+  const phase = performance.now() / 1000 * 0.9;
+  ringParts.forEach((rp, k) => {
+    rp.mat.opacity = rp.base * fade;
+    rp.heads.forEach((h, j) => {
+      const phi = j / RING_HEADS * Math.PI * 2 - phase / rp.r + k * 0.5;   // decreasing phi = I x r direction
+      const c = Math.cos(phi), s = Math.sin(phi);
+      h.position.set(rp.r * c, RING_Y, rp.r * s);
+      h.quaternion.setFromUnitVectors(UP, new THREE.Vector3(s, 0, -c));   // y x r_hat
+    });
+  });
+  wireMesh.material.opacity = 0.4 + 0.6 * fade;
+  currentArrow.traverse(o => { if (o.material) { o.material.transparent = true; o.material.opacity = fade; } });
+
+  // labels
+  const spot = (local) => {
+    const p = wireGroup.localToWorld(local.clone()).project(camera);
+    return p.z > 1 ? null : [(p.x + 1) / 2 * innerWidth, (1 - p.y) / 2 * innerHeight];
+  };
+  [[new THREE.Vector3(0, 1.05 + ARROW_LEN * ARROW_SCALE * 0.9 + 0.25, 0), 0],
+   [new THREE.Vector3(RING_RADII[2] + 0.35, RING_Y, 0), 1]].forEach(([local, i]) => {
+    const sp = spot(local);
+    if (!sp) return;
+    wireTags[i].style.display = "";
+    wireTags[i].style.transform = `translate(${sp[0]}px, ${sp[1]}px) translate(-50%, -50%)`;
+  });
+
+  wirePanel.el.style.opacity = 0.35 + 0.65 * fade;
+  const now = performance.now();
+  if (now - lastWirePanel < 100) return;
+  lastWirePanel = now;
+  let best = 0;
+  SIX.forEach((a, k) => { if (a.dot(wireDir) > SIX[best].dot(wireDir)) best = k; });
+  const aligned = SIX[best].dot(wireDir) > 0.95;
+  wirePanel.dir.textContent = aligned ? SIX_NAMES[best] : "at an angle";
+  wirePanel.note.textContent = hidden[2]
+    ? "Thumb hidden behind your hand: wire held where it was. Show the thumb to resume."
+    : best === 4 && aligned ? "I points at you: B circles anticlockwise as you see it."
+    : best === 5 && aligned ? "I points away from you: B circles clockwise as you see it."
+    : "Seen from the tip of I, B circles anticlockwise.";
 }
 
 // Skeleton fallback: 21 joints + bones, physics fingers colored
@@ -729,8 +991,17 @@ function animate() {
     LM.forEach((p, i) => p.lerp(lmTarget[i], 0.5));
     if (mode3D) { if (handRig) updateRig(); else updateSkeleton(); }   // hand is 3D-only
   }
-  if (mode3D) { updateArrows3D(); renderer.render(scene, camera); }
-  else drawFlat();
+  document.getElementById("gen").style.opacity = 0.35 + 0.65 * fade;
+  if (mode3D) {
+    updateArrows3D();
+    updateWire();
+    if (viewMode !== 1) tags.forEach(t => { t.style.display = "none"; });
+    renderer.render(scene, camera);
+  } else {
+    if (viewMode === 2) updateWire();   // keeps wireDir following the thumb for the 2D view
+    wireTags.forEach(t => { t.style.display = "none"; });
+    drawFlat();
+  }
 }
 animate();
 
