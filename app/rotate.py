@@ -1,10 +1,10 @@
 """
 Hand rotation tracker using FINGERS as axes + live Three.js viewer at http://localhost:8000
-(keep viewer.html in the same folder). Run: python rotate.py
+(viewer.html sits next to this file). Run from the project folder: python app/rotate.py
 
 Two layers:
   WHAT to show  a trained pose classifier (pose_classifier.py, pose_model.pkl) reads the hand
-                shape and StateLock (gesture_stabilizer.py) turns it into a viewer state:
+                shape and StateLock (state_lock.py) turns it into a viewer state:
                   0 Idle     open palm / default: only the plane and the hand
                   1 Fleming  thumb + index + middle out: right-hand generator rule
                   2 Wire     fist with the thumb out: right-hand grip rule around a wire
@@ -35,7 +35,7 @@ Controls (camera window):
 Use your RIGHT hand.
 
 Install:
-  pip install -r requirements_rotate.txt   (mediapipe 0.10.14 works on Python 3.9-3.12)
+  pip install -r requirements.txt   (mediapipe 0.10.14 works on Python 3.9-3.12)
 """
 import cv2
 import numpy as np
@@ -49,18 +49,20 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-from gesture_stabilizer import STATE_NAMES, StateLock
-from pose_classifier import MODEL_PATH as POSE_MODEL_NAME, PoseClassifier
+from pose_classifier import PoseClassifier
+from state_lock import STATE_NAMES, StateLock
 
 PORT = 8000
-# viewer.html is bundled inside the .exe (PyInstaller) or sits next to the script;
-# hand.glb is looked up next to the .exe / script so you can swap models freely.
+# viewer.html, models/ and assets/ sit next to this script (or inside the .exe bundle).
+# A hand.glb or pose_model.pkl placed next to the .exe / script overrides the bundled one.
 if getattr(sys, "frozen", False):
     HERE = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
     MODEL_DIR = os.path.dirname(sys.executable)
 else:
     HERE = os.path.dirname(os.path.abspath(__file__))
     MODEL_DIR = HERE
+ASSET_DIRS = (MODEL_DIR, os.path.join(HERE, "assets"))      # where hand.glb etc. are looked up
+POSE_MODEL_NAME = "pose_model.pkl"
 # POV transform: camera coords (x = camera's right, y down, z toward you)
 # -> your point of view in Three.js (x = your right, y up, z toward your eyes)
 P = np.diag([-1.0, -1.0, 1.0])
@@ -95,14 +97,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ctype = "text/html; charset=utf-8"
         else:
-            # Serve a hand model (e.g. hand.glb) that sits next to this script
+            # Serve a hand model (e.g. hand.glb): an override next to the script, else assets/
             name = os.path.basename(self.path.split("?")[0])
             types = {".glb": "model/gltf-binary", ".gltf": "model/gltf+json",
                      ".bin": "application/octet-stream", ".png": "image/png",
                      ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
             ext = os.path.splitext(name)[1].lower()
-            path = os.path.join(MODEL_DIR, name)
-            if ext not in types or not os.path.isfile(path):
+            path = next((os.path.join(d, name) for d in ASSET_DIRS
+                         if os.path.isfile(os.path.join(d, name))), "")
+            if ext not in types or not path:
                 self.send_error(404)
                 return
             with open(path, "rb") as f:
@@ -433,8 +436,8 @@ class GuidedRecording:
 
 
 def find_pose_model():
-    """pose_model.pkl next to the .exe / script (swappable), else the bundled copy."""
-    for folder in (MODEL_DIR, HERE):
+    """pose_model.pkl next to the .exe / script (override), else models/pose_model.pkl."""
+    for folder in (MODEL_DIR, os.path.join(HERE, "models")):
         path = os.path.join(folder, POSE_MODEL_NAME)
         if os.path.isfile(path):
             return path

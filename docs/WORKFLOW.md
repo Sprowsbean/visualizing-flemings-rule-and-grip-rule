@@ -5,9 +5,9 @@ Follow the steps in order. Every command runs from the project folder (`D:\duck_
 
 ```
 STEP 1  setup                 once
-STEP 2  collect data          collect_poses.py      -> pose_data.csv
+STEP 2  collect data          training/collect_poses.py    -> training/data/pose_data.csv
 STEP 3  check the data        (quick look)
-STEP 4  train                 train_classifier.py   -> pose_model.pkl + report
+STEP 4  train                 training/train_classifier.py -> app/models/pose_model.pkl + report
 STEP 5  test the model live   pose_classifier.py
 STEP 6  run the viewer        rotate.py             -> http://localhost:8000
 STEP 7  compare hold / toggle (for the report)
@@ -23,13 +23,13 @@ the classifier never moves anything.
 
 ```
 venv\Scripts\activate
-pip install -r requirements_rotate.txt
+pip install -r requirements.txt
 ```
 
 Check that everything works before you collect:
 
 ```
-python -m unittest test_state_lock
+python -m unittest discover -s tests
 ```
 
 You should see `OK`.
@@ -42,13 +42,13 @@ the camera, decent light, and a plain background if you can.
 ## STEP 2 — Collect data
 
 ```
-python collect_poses.py
+python training/collect_poses.py
 ```
 
 A camera window opens. **Click it once** so it receives your key presses. The
 counters on screen prove that a key registered.
 
-Watch `collect_guide.mp4` first (75 s). It shows the whole process.
+Watch `docs/collect_guide.mp4` first (75 s). It shows the whole process.
 
 ### Keys
 
@@ -113,7 +113,7 @@ on whole rounds the model has never seen. If a class is missing from a round, it
 can't be tested in that round.
 
 One round is about 2 takes per variation, so roughly 8–12 minutes. You don't have to
-do it all at once. Each run of `collect_poses.py` continues the same file and
+do it all at once. Each run of `training/collect_poses.py` continues the same file and
 starts a new round number.
 
 ### Tracking sheet (optional, copy into your notes)
@@ -138,20 +138,20 @@ warnings before training.
 To see the counts per round:
 
 ```
-python -c "import pandas as pd; d=pd.read_csv('pose_data.csv'); print(pd.crosstab(d['round'], d['label']))"
+python -c "import pandas as pd; d=pd.read_csv('training/data/pose_data.csv'); print(pd.crosstab(d['round'], d['label']))"
 ```
 
 Every row (round) should have a number in every column (class).
 
 > If the collector refuses to start with "columns do not match", an old-format
-> `pose_data.csv` is in the folder. Rename or move it.
+> `training/data/pose_data.csv` is there. Rename or move it.
 
 ---
 
 ## STEP 4 — Train
 
 ```
-python train_classifier.py --data pose_data.csv --model pose_model.pkl
+python training/train_classifier.py
 ```
 
 It trains **SVM, Random Forest and MLP**. It scores each one on whole held-out
@@ -160,9 +160,9 @@ rounds. Then it saves the best model.
 
 | File created | What it is |
 |---|---|
-| `pose_model.pkl` | the best model, refit on all rounds. `rotate.py` loads this |
-| `model_comparison_pose_data.txt` | the comparison table and per-class reports, for your write-up |
-| `confusion_matrix_pose_data_svm.png` (and `_random`, `_mlp`, `_rules`) | which class gets mistaken for which |
+| `app/models/pose_model.pkl` | the saved model, refit on all rounds. `app/rotate.py` loads this |
+| `training/reports/model_comparison_pose_data.txt` | the comparison table and per-class reports, for your write-up |
+| `training/reports/confusion_matrix_pose_data_*.png` (svm, random, mlp, rules) | which class gets mistaken for which |
 
 ### How to read the results
 
@@ -187,7 +187,7 @@ reports no accuracy. Collect more rounds and train again.
 ## STEP 5 — Test the model live
 
 ```
-python pose_classifier.py
+python app/pose_classifier.py
 ```
 
 | On screen | Meaning |
@@ -215,7 +215,7 @@ then go back to STEP 4.
 ## STEP 6 — Run the viewer
 
 ```
-python rotate.py
+python app/rotate.py
 ```
 
 The browser opens at http://localhost:8000. Keep the camera window focused for keys.
@@ -237,11 +237,11 @@ What you should see:
   Point your thumb down and everything reverses.
 - **Switch to 2D** (button): the textbook diagram for the current state.
 
-If `pose_model.pkl` is missing, the viewer stays in Idle and says so. Train first,
+If `app/models/pose_model.pkl` is missing, the viewer stays in Idle and says so. Train first,
 or use `0`/`1`/`2`.
 
-**Optional, standalone .exe:** run `build_exe.bat`. It bundles `pose_model.pkl` if
-present. A `pose_model.pkl` next to `rotate.exe` overrides the bundled one.
+**Optional, standalone .exe:** run `build_exe.bat`. It bundles `app/` only (viewer, model,
+hand model). A `pose_model.pkl` next to `rotate.exe` overrides the bundled one.
 
 ---
 
@@ -249,12 +249,12 @@ present. A `pose_model.pkl` next to `rotate.exe` overrides the bundled one.
 
 **Simulation** (no camera needed):
 ```
-python simulate_trigger_modes.py
+python tools/simulate_trigger_modes.py
 ```
 This shows entry time, drop-outs and linger time for both modes on scripted,
 noisy input.
 
-**Live:** in `rotate.py`, do the same tasks in each mode (press `t` to switch):
+**Live:** in `app/rotate.py`, do the same tasks in each mode (press `t` to switch):
 1. Fleming, slowly rotate through every angle for 30 s.
 2. Fleming, then wire, then relax.
 3. Five quick accidental poses (each under 0.3 s).
@@ -268,7 +268,7 @@ Write down for each mode:
 
 ## Tuning (only if needed)
 
-The settings are in `gesture_stabilizer.py`:
+The settings are in `app/state_lock.py`:
 
 | Setting | Default | Raise it if… | Lower it if… |
 |---|---|---|---|
@@ -278,8 +278,8 @@ The settings are in `gesture_stabilizer.py`:
 | `RELEASE_SEC` | 0.5 | it drops out during misreads | it lingers too long after release |
 | `TOGGLE_FRAMES` | 20 (~0.67 s) | toggle mode switches by accident | toggle mode switches too slowly |
 
-After changing any of these, run `python -m unittest test_state_lock` and
-`python simulate_trigger_modes.py` again.
+After changing any of these, run `python -m unittest discover -s tests` and
+`python tools/simulate_trigger_modes.py` again.
 
 ---
 
@@ -294,7 +294,7 @@ After changing any of these, run `python -m unittest test_state_lock` and
   grouped by round; SVM vs Random Forest vs MLP vs the rule baseline.
   Also tested and rejected: rotating the coordinates into a hand frame (3D or
   in-plane) scored lower than raw coordinates.
-- **Results:** `model_comparison_pose_data.txt` and the confusion-matrix images.
+- **Results:** `training/reports/model_comparison_pose_data.txt` and the confusion-matrix images.
 - **System:** the classifier picks the state, finger tracking does the motion;
   hold vs toggle results from STEP 7.
 - **Limits:** right hand only. Accuracy is for your own hand and setup, unless you
@@ -306,10 +306,10 @@ After changing any of these, run `python -m unittest test_state_lock` and
 |---|---|
 | Counters don't move when you press keys | click the camera window first |
 | "LEFT hand – not saved" | use your right hand (or MediaPipe misread it, so turn the hand slightly) |
-| Collector: "columns do not match" | an old `pose_data.csv` is there, so move it away |
+| Collector: "columns do not match" | an old `training/data/pose_data.csv` is there, so move it away |
 | Trainer: "only 1 collection round" | press `n` between setups and collect more rounds |
-| Viewer: "Tracker not running" | start `python rotate.py` and keep it running |
-| Viewer stuck in Idle | `pose_model.pkl` is missing (STEP 4), or press `1`/`2` to force |
+| Viewer: "Tracker not running" | start `python app/rotate.py` and keep it running |
+| Viewer stuck in Idle | `app/models/pose_model.pkl` is missing (STEP 4), or press `1`/`2` to force |
 | Wire triggers on any fist | more `none` takes of a thumb-tucked fist, then retrain |
 | Fleming drops while rotating | more Fleming "slowly rotate" takes, then retrain |
 | Arrows point toward/away the wrong way | press `d` in the camera window |

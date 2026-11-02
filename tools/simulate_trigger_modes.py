@@ -9,12 +9,17 @@ the hand), mixed frames while moving between poses, and near-miss poses that
 partly look like a real one. Rerun it on real recordings once pose_model.pkl
 exists to confirm the numbers.
 
-Run: python simulate_trigger_modes.py
+Run: python tools/simulate_trigger_modes.py
 """
 
 import random
+import os
+import sys
 
-from gesture_stabilizer import LABEL_STATE, StateLock
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "app"))
+
+from state_lock import LABEL_STATE, StateLock  # noqa: E402
 
 FPS = 30
 DT = 1 / FPS

@@ -1,61 +1,10 @@
 """
-Frame-stability filter for gesture predictions.
+StateLock: which viewer state (0 Idle, 1 Fleming, 2 Wire) the hand is in.
 
-The classifier runs per frame and is happy to change its mind mid-transition
--- as a hand moves from gun_pose into thumb_down it passes through poses that
-look briefly like something else. Acting on every frame means flicker: spurious
-fires, catch mode blinking on and off.
-
-This holds the last N predictions and only promotes a label to "stable" once
-all N agree. Anything less and the previous stable label is held, so the game
-sees a calm, deliberate signal.
-
-This is a DIFFERENT job from the rising-edge debounce in main.py: stability
-decides *what* gesture is being held, the edge detector decides *when* a held
-gesture counts as a new command.
+The pose classifier picks WHAT to show; the finger-shape tracking in rotate.py
+still drives HOW it moves. StateLock sits between the two and decides when a
+per-frame classifier opinion is strong and steady enough to change the state.
 """
-
-from collections import deque
-
-STABILITY_FRAMES = 3
-
-
-class GestureStabilizer:
-    """Promotes a label to stable only after N consecutive identical reads."""
-
-    def __init__(self, frames: int = STABILITY_FRAMES):
-        if frames < 1:
-            raise ValueError("frames must be at least 1")
-        self._frames = frames
-        self._recent = deque(maxlen=frames)
-        self._stable_label = None
-
-    def update(self, label):
-        """
-        Feed one frame's raw prediction (a label string, or None when no
-        hand was detected / the reading was rejected) and get back the
-        current stable label.
-        """
-        self._recent.append(label)
-
-        if len(self._recent) == self._frames and len(set(self._recent)) == 1:
-            self._stable_label = self._recent[0]
-
-        return self._stable_label
-
-    @property
-    def stable_label(self):
-        return self._stable_label
-
-    def reset(self) -> None:
-        """
-        Drop all history. Called when the hand leaves the frame, so the
-        gesture held before it disappeared can't combine with frames after
-        it reappears to form a false "stable" run.
-        """
-        self._recent.clear()
-        self._stable_label = None
-
 
 # ---------------------------------------------------------------------------
 # StateLock: which viewer state (0 idle, 1 Fleming, 2 wire) the hand is in.

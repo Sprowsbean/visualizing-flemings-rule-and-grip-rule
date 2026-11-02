@@ -70,7 +70,7 @@ THUMB_CMC, THUMB_TIP = 2, 4
 NUM_LANDMARKS = 21
 
 # The four pose classes the STEP 2/3 classifier is trained on. Each of the
-# first three selects a viewer state (gesture_stabilizer.LABEL_STATE):
+# first three selects a viewer state (state_lock.LABEL_STATE):
 #   open_palm -> 0 idle, fleming -> 1 generator rule, wire_grip -> 2 wire rule.
 #
 # "none" is a real trained class, not a fallback: resting hands, half-formed

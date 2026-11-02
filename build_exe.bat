@@ -1,16 +1,18 @@
 @echo off
-REM Builds dist\rotate.exe (Windows). Run inside your venv from this folder.
-REM pose_model.pkl is bundled when it exists; a pose_model.pkl placed next to the
-REM exe overrides the bundled one, so a retrained model needs no rebuild.
+REM Builds dist\rotate.exe (Windows) from the deployable app\ folder only.
+REM Run inside your venv from the project folder.
+REM The model and hand.glb are bundled; a pose_model.pkl or hand.glb placed next to
+REM rotate.exe overrides the bundled one, so a retrained model needs no rebuild.
 pip install pyinstaller
-set MODEL_DATA=
-if exist pose_model.pkl set MODEL_DATA=--add-data "pose_model.pkl;."
-if not exist pose_model.pkl echo WARNING: pose_model.pkl not found - the exe will start in Idle only.
+if not exist app\models\pose_model.pkl echo WARNING: app\models\pose_model.pkl not found - the exe will start in Idle only.
 pyinstaller --noconfirm --onefile --name rotate ^
-  --add-data "viewer.html;." %MODEL_DATA% ^
+  --paths app ^
+  --add-data "app\viewer.html;." ^
+  --add-data "app\models;models" ^
+  --add-data "app\assets;assets" ^
   --collect-all mediapipe ^
   --collect-submodules sklearn ^
-  rotate.py
+  app\rotate.py
 echo.
-echo Done. Run dist\rotate.exe  (put hand.glb / pose_model.pkl next to the exe to override)
+echo Done. Run dist\rotate.exe
 pause

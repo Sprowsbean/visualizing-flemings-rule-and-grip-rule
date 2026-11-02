@@ -11,17 +11,23 @@ A take = one uninterrupted recording (up to 60 rows at 10 Hz). Rows are
 replayed at 30 fps (each row held for 3 frames) through StateLock, starting
 from Idle, in both "hold" and "toggle" mode.
 
-Run: python replay_recorded_takes.py [--data pose_data.csv]
+Run: python tools/replay_recorded_takes.py [--data path/to/pose_data.csv]
 """
 
 import argparse
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "app"))
+sys.path.insert(0, os.path.join(ROOT, "training"))
 
 import numpy as np
 import pandas as pd
 
-from gesture_stabilizer import LABEL_STATE, STATE_NAMES, StateLock
-from hand_tracking import FEATURE_SETS
-from train_classifier import FEATURE_COLUMNS, build_models
+from hand_tracking import FEATURE_SETS  # noqa: E402
+from state_lock import LABEL_STATE, STATE_NAMES, StateLock  # noqa: E402
+from train_classifier import DEFAULT_CSV_PATH, FEATURE_COLUMNS, build_models  # noqa: E402
 
 TAKE_ROWS = 60          # collect_poses.SAMPLES_PER_TAKE
 REPEAT = 3              # 10 Hz recording -> 30 fps replay
@@ -51,7 +57,7 @@ def replay(probs_rows, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    parser.add_argument("--data", default="pose_data.csv")
+    parser.add_argument("--data", default=DEFAULT_CSV_PATH)
     parser.add_argument("--features", choices=tuple(FEATURE_SETS), default="shape",
                         help="feature set, as in train_classifier.py (pose models use shape)")
     args = parser.parse_args()

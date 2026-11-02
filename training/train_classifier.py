@@ -6,9 +6,10 @@ small MLP -- on accuracy, per-class precision/recall, and single-sample
 inference latency. The best model by held-out accuracy is saved for real-time
 recognition to load.
 
-Two datasets use this script:
-  duck game   gesture_data.csv -> gesture_model.pkl  (collect_gestures.py; the default)
-  hand viewer pose_data.csv    -> pose_model.pkl     (collect_poses.py)
+Default paths (run from anywhere):
+  data    training/data/pose_data.csv   (collected with training/collect_poses.py)
+  model   app/models/pose_model.pkl     (what the live app loads)
+  reports training/reports/             (comparison table + confusion matrices; git-ignored)
 
 For the pose dataset a fourth row is added to the comparison: the RULE
 BASELINE (hand_tracking.rule_pose_label), hand-written finger checks scored on
@@ -22,13 +23,12 @@ IMPORTANT -- why the split is grouped by round:
     by ROUND (one uninterrupted collection session at a given position /
     distance / angle) keeps every near-duplicate on one side, so the test
     score measures generalization to a NEW session -- which is what actually
-    happens when someone plays the game.
+    happens when someone uses the app.
 
     Expect a lower number here than a random split would report. That is the
     honest one.
 
-Run: python train_classifier.py
-     python train_classifier.py --data pose_data.csv --model pose_model.pkl
+Run: python training/train_classifier.py
 """
 
 import argparse
@@ -52,9 +52,12 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
-DEFAULT_CSV_PATH = "gesture_data.csv"
-DEFAULT_MODEL_PATH = "gesture_model.pkl"
-DEFAULT_REPORT_PATH = "model_comparison.txt"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "app"))   # hand_tracking.py: the same features the app uses
+
+DEFAULT_CSV_PATH = os.path.join(ROOT, "training", "data", "pose_data.csv")
+DEFAULT_MODEL_PATH = os.path.join(ROOT, "app", "models", "pose_model.pkl")
+REPORT_DIR = os.path.join(ROOT, "training", "reports")
 
 # The classifier input is exactly the 63 landmark features. Anything else in
 # the CSV (label, round, collect_poses.py's diagnostic columns) is excluded.
@@ -65,6 +68,7 @@ POSE_LABELS = {"open_palm", "fleming", "wire_grip", "none"}
 
 RANDOM_STATE = 42
 LATENCY_REPEATS = 1000
+TIE_MARGIN = 0.01   # held-out accuracy gap treated as a tie when picking the model to save
 
 
 def build_models() -> dict:
@@ -177,16 +181,15 @@ def parse_args():
     parser.add_argument("--features", choices=("auto", "raw", "shape"), default="auto",
                         help="raw = 63 landmark coordinates; shape = rotation-invariant hand-shape "
                              "features (hand_tracking.pose_shape_features). auto = shape for the pose "
-                             "dataset, raw for the gesture game")
+                             "labels, raw for any other dataset")
     parser.add_argument("--report", default=None,
-                        help="comparison table path (default: model_comparison[_<data>].txt)")
+                        help="comparison table path (default: training/reports/model_comparison_<data>.txt)")
     args = parser.parse_args()
     stem = os.path.splitext(os.path.basename(args.data))[0]
-    is_default = args.data == DEFAULT_CSV_PATH
+    os.makedirs(REPORT_DIR, exist_ok=True)
     if args.report is None:
-        args.report = DEFAULT_REPORT_PATH if is_default else f"model_comparison_{stem}.txt"
-    # Confusion-matrix images: unchanged names for the game, prefixed otherwise.
-    args.cm_prefix = "confusion_matrix_" if is_default else f"confusion_matrix_{stem}_"
+        args.report = os.path.join(REPORT_DIR, f"model_comparison_{stem}.txt")
+    args.cm_prefix = os.path.join(REPORT_DIR, f"confusion_matrix_{stem}_")
     return args
 
 
@@ -327,8 +330,11 @@ def main() -> None:
             f"{baseline['latency_ms']:>10.3f}ms   (no training)"
         )
 
-    best = max(results, key=lambda r: r["accuracy"])
-    lines.extend(["", f"Best by held-out accuracy: {best['name']}", "",
+    # Models within TIE_MARGIN of the best held-out accuracy are a tie (the gap is noise at
+    # this many rounds); the tie goes to the fastest, since it runs on every video frame.
+    top = max(r["accuracy"] for r in results)
+    best = min((r for r in results if r["accuracy"] >= top - TIE_MARGIN), key=lambda r: r["latency_ms"])
+    lines.extend(["", f"Saved: {best['name']} (best held-out accuracy; within {TIE_MARGIN:.0%} the fastest wins)", "",
                   f"--- {best['name']} per-class report ---", best["report"]])
     if baseline is not None:
         lines.extend([f"--- {baseline['name']} per-class report ---", baseline["report"]])

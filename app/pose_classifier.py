@@ -9,11 +9,11 @@ The classifier only decides WHICH viewer state to show. Everything that moves
 -- finger directions, rotation angles, the wire -- still comes from the finger
 geometry in rotate.py.
 
-Unlike gesture_classifier.py, a missing model is not fatal at import: rotate.py
+A missing model is not fatal at import: rotate.py
 must still start (in idle, with the 0/1/2 debug keys) before a model exists.
 
 Run directly for a standalone live test:
-    python pose_classifier.py
+    python app/pose_classifier.py
 Keys: t = switch hold/toggle trigger mode, ESC = quit.
 """
 
@@ -27,7 +27,7 @@ from hand_tracking import FEATURE_SETS, normalize_landmarks
 
 warnings.filterwarnings("ignore", category=UserWarning, module="google.protobuf")
 
-MODEL_PATH = "pose_model.pkl"
+MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "pose_model.pkl")
 
 # Below this the top label is reported as uncertain (None). StateLock works on
 # the full probability dict instead, with its own enter/stay thresholds.
@@ -78,13 +78,13 @@ def _run_standalone_test() -> None:
     import cv2
     import mediapipe as mp
 
-    from gesture_stabilizer import STATE_NAMES, StateLock
+    from state_lock import STATE_NAMES, StateLock
     from hand_tracking import get_handedness_label_and_score
 
     classifier = PoseClassifier()
     if not classifier.ready:
-        raise SystemExit(f"{MODEL_PATH} not found. Collect with collect_poses.py, then run\n"
-                         f"python train_classifier.py --data pose_data.csv --model pose_model.pkl")
+        raise SystemExit(f"{MODEL_PATH} not found. Collect with training/collect_poses.py, then run\n"
+                         f"python training/train_classifier.py")
 
     mp_hands = mp.solutions.hands
     mp_drawing = mp.solutions.drawing_utils

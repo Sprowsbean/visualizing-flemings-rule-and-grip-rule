@@ -86,12 +86,15 @@ Controls
     click it once before pressing anything. The counters are the proof a key
     registered.
 
-Run: python collect_poses.py
+Run: python training/collect_poses.py
 """
 
 import csv
 import os
 import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "app"))   # hand_tracking.py: the same features the app uses
 import time
 import warnings
 
@@ -119,7 +122,7 @@ mp_hands = mp.solutions.hands
 mp_drawing = mp.solutions.drawing_utils
 mp_drawing_styles = mp.solutions.drawing_styles
 
-CSV_PATH = "pose_data.csv"
+CSV_PATH = os.path.join(ROOT, "training", "data", "pose_data.csv")
 
 # Diagnostic columns appended after the standard [63 features, label, round].
 DIAGNOSTIC_COLUMNS = ["handedness", "dot_bi", "dot_if", "dot_fb", "chirality"]
@@ -507,7 +510,7 @@ def main() -> None:
         for problem in problems:
             print(f"- {problem}")
     else:
-        print("\nDataset looks usable. Next: python train_classifier.py")
+        print("\nDataset looks usable. Next: python training/train_classifier.py")
 
 
 if __name__ == "__main__":

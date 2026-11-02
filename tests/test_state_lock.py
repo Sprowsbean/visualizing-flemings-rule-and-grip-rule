@@ -1,13 +1,18 @@
 """
-Unit tests for StateLock (gesture_stabilizer.py): the hold and toggle trigger
+Unit tests for StateLock (app/state_lock.py): the hold and toggle trigger
 modes that decide which viewer state (0 idle, 1 Fleming, 2 wire) is shown.
 
-Run: python -m unittest test_state_lock -v
+Run from the project folder: python -m unittest discover -s tests -v
 """
 
 import unittest
+import os
+import sys
 
-from gesture_stabilizer import (
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "app"))
+
+from state_lock import (  # noqa: E402
     ENTER_FRAMES,
     RELEASE_SEC,
     TOGGLE_FRAMES,

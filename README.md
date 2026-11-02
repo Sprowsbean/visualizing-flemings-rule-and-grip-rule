@@ -11,45 +11,62 @@ tracking moves everything in real time.
 | 2 Wire | fist with the thumb out | right-hand **grip** rule: wire along the thumb, circular field B, `B = μ₀I / 2πr` |
 
 Two layers, kept separate:
-- **What to show:** `pose_classifier.py` (a trained model) + `StateLock` in `gesture_stabilizer.py`.
-- **How it moves:** finger directions from the image shape + foreshortening (`rotate.py`), as before.
+- **What to show:** `app/pose_classifier.py` (a trained model) + `StateLock` in `app/state_lock.py`.
+- **How it moves:** finger directions from the image shape + foreshortening (`app/rotate.py`).
 
-## Files
-| File | What it is |
-|---|---|
-| `rotate.py` | Tracker + local server (http://localhost:8000). |
-| `viewer.html` | 3D/2D viewer. Must sit next to `rotate.py`. |
-| `collect_poses.py` | STEP 2: record labelled pose data -> `pose_data.csv`. |
-| `train_classifier.py` | STEP 3: train/compare SVM, RF, MLP + rule baseline -> `pose_model.pkl` (pose data uses rotation-invariant shape features). |
-| `pose_classifier.py` | STEP 4: load the model; `python pose_classifier.py` is a live test. |
-| `gesture_stabilizer.py` | `StateLock`: hold / toggle trigger logic. |
-| `test_state_lock.py` | Unit tests for `StateLock` (`python -m unittest test_state_lock`). |
-| `simulate_trigger_modes.py` | Hold vs toggle on scripted, noisy classifier output. |
-| `replay_recorded_takes.py` | Replays recorded takes (leave-one-take-out) to show where the classifier makes mistakes. |
-| `requirements_rotate.txt` | Packages for this tool (Python 3.9-3.12). |
-| `build_exe.bat` | Optional: builds a Windows `rotate.exe` with PyInstaller. |
+## Project layout
+
+```
+app/          🚀 DEPLOY: everything the live demo needs, and nothing else
+  rotate.py          entry point: tracker + local server (http://localhost:8000)
+  viewer.html        3D / 2D viewer
+  pose_classifier.py loads models/pose_model.pkl and classifies the hand pose
+  state_lock.py      hold / toggle trigger logic (which state is shown)
+  hand_tracking.py   landmark + shape features (also used by training/)
+  models/            pose_model.pkl (trained classifier)
+  assets/            hand.glb (rigged right-hand model)
+training/     🧪 BUILD THE MODEL
+  collect_poses.py   record labelled pose data
+  train_classifier.py train + compare models, save app/models/pose_model.pkl
+  data/              pose_data.csv (the dataset behind the committed model)
+tools/        🧪 TEST / ANALYSIS ONLY (never needed to run the app)
+  replay_recorded_takes.py  where the classifier makes mistakes (leave-one-take-out)
+  simulate_trigger_modes.py hold vs toggle on scripted, noisy classifier output
+tests/        🧪 unit tests (StateLock)
+docs/         WORKFLOW.md: full collect -> train -> test -> run guide
+```
+
+Run everything from the project folder. Scripts find their files relative to
+their own location, so the working directory does not matter.
+
+## Run the app (deploy)
+```
+pip install -r requirements.txt
+python app/rotate.py
+```
+Browser opens at http://localhost:8000. Without `app/models/pose_model.pkl` the
+viewer stays in Idle; use the `0 / 1 / 2` keys to force a state. You can also
+drag another .glb hand model onto the page.
+
+Standalone Windows build: `build_exe.bat` -> `dist\rotate.exe` (bundles `app/` only).
 
 ## Train the pose classifier
 ```
-pip install -r requirements_rotate.txt
-python collect_poses.py          # p open_palm, f fleming, g wire_grip, x none; h = next variation; n = new round
-python train_classifier.py --data pose_data.csv --model pose_model.pkl
-python pose_classifier.py        # live check of the model
+python training/collect_poses.py     # p open_palm, f fleming, g wire_grip, x none; h = next variation; n = new round
+python training/train_classifier.py  # -> app/models/pose_model.pkl, reports in training/reports/
+python app/pose_classifier.py        # live check of the model
 ```
 Collect at least 5 rounds (change distance 40-70 cm, position, lighting between
-rounds, press `n`), with all four classes in every round. Most important
-variations: Fleming while slowly rotating and thumb down; wire grip with every
-thumb direction; `none` with a thumb-tucked fist, peace sign, L/gun, and moving
-between poses. The split is grouped by round, so the accuracy reported is for a
-new session.
+rounds, press `n`), with all four classes in every round. The split is grouped by
+round, so the accuracy reported is for a new session. Pose data trains on
+rotation-invariant shape features. Full guide: `docs/WORKFLOW.md`.
 
-## Run
+## Test / analysis
 ```
-python rotate.py
+python -m unittest discover -s tests    # StateLock unit tests
+python tools/simulate_trigger_modes.py  # hold vs toggle, scripted noise
+python tools/replay_recorded_takes.py   # classifier mistakes on recorded takes
 ```
-Browser opens at http://localhost:8000. Optional: put `hand.glb` (right-hand rig)
-next to `rotate.py`, or drag a .glb onto the page. Without `pose_model.pkl` the
-viewer stays in Idle; use the `0 / 1 / 2` keys to force a state.
 
 ## Controls (webcam window)
 - `t`: trigger mode. **hold** (default): a state lasts while its pose is held and
@@ -57,6 +74,8 @@ viewer stays in Idle; use the `0 / 1 / 2` keys to force a state.
   pose is held; open palm returns to Idle.
 - `c`: re-capture the zero reference (it is captured automatically on entering Fleming)
 - `0` `1` `2`: force a state
+- `o`: show / hide the diagnostics overlay (scale, hand distance, thumb tilt)
+- `l`: guided, self-stopping diagnostics recording (`debug_logs/`)
 - `d`: flip depth sign (default +1)
 - `q`: quit
 
