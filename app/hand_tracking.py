@@ -360,6 +360,124 @@ FEATURE_SETS = {
 }
 
 
+# Entry gate ---------------------------------------------------------------------
+#
+# The classifier weighs all 19 shape features together, and a near-miss can talk
+# it into a pose with high confidence (a tucked fist read as wire_grip, a peace
+# sign as fleming); confidence and margin thresholds block under 13% of those.
+# But each near-miss breaks the pose's own DEFINITION in one measurable way, so
+# a pose may only START when its defining fingers are where they must be.
+#
+# Applied to entering a state only -- never to staying in it, so a held pose
+# survives the views where a finger is foreshortened. Thresholds are the loose
+# end of the true poses (replay over 167 held-out takes: false entries 26 -> 14,
+# missed poses 5 -> 8; firmer gates missed 18-26).
+#   curl ratio > 1 = finger extended, < 1 = curled; thumb_out ~1.2-1.4 when out,
+#   ~0.5 when tucked.
+def pose_entry_gates(features) -> dict:
+    """{label: True if the hand shape allows this pose to start} for one hand."""
+    f = pose_shape_features([features])[0]
+    index, middle, ring, thumb_out = f[0], f[2], f[4], f[8]
+    return {
+        "fleming": bool(index > 1.0 and middle > 0.7 and ring < 1.15 and thumb_out > 0.6),
+        "wire_grip": bool(index < 1.05 and middle < 1.0 and thumb_out > 0.7),
+    }
+
+
+def apply_entry_gate(probs, features, holding=None) -> dict:
+    """Move a pose's probability to `none` when the hand shape cannot be that pose.
+
+    holding = label of the pose currently shown; it is never gated (staying is lenient).
+    """
+    if not probs:
+        return probs
+    gated = dict(probs)
+    for label, allowed in pose_entry_gates(features).items():
+        if label != holding and not allowed and gated.get(label, 0.0) > 0.0:
+            gated["none"] = gated.get("none", 0.0) + gated[label]
+            gated[label] = 0.0
+    return gated
+
+
+# Frame reliability -------------------------------------------------------------
+#
+# MediaPipe always returns 21 landmarks, including for joints it cannot see: a
+# hidden finger is drawn from its hand prior, not from the image. The classifier
+# then reads those invented joints as a real pose (seen live: `none 1.00` on a
+# valid grip). frame_reliability() says how much one frame's landmarks can be
+# trusted, so StateLock can count a doubtful frame as "no evidence" instead of
+# as evidence for a different state.
+#
+# Thresholds are from the recorded dataset (10,109 samples):
+#   palm area / span^2   0.33-0.52 normally; under 0.1 = palm edge-on (bottom 5%)
+#   tip inside the palm outline alone is NOT occlusion -- a fist does that in 54%
+#     of grip frames. Occlusion = inside the outline while the finger is still
+#     extended in the landmarks (0-7% of frames).
+#   landmark wobble      ~0.006 of palm span per frame when held; >0.03 = moving
+_PALM_POLY = (0, 1, 5, 9, 13, 17)
+_WATCH_TIP_PIP = {"index": (8, 6), "middle": (12, 10), "thumb": (4, 3)}
+PALM_AREA_OK, PALM_AREA_MIN = 0.25, 0.05
+MOTION_OK, MOTION_MAX = 0.03, 0.10
+BORDER_MARGIN = 0.02
+MIN_FACTOR = 0.2
+
+
+def occluded_fingers(img_pts, features, watch=("index", "middle", "thumb")) -> list:
+    """Watched fingers whose tip is inside the palm outline while still extended."""
+    pts = np.asarray(img_pts, dtype=np.float32)
+    P = np.asarray(features, dtype=float).reshape(NUM_LANDMARKS, 3)
+    poly = pts[list(_PALM_POLY)]
+    palm_w = max(float(np.linalg.norm(pts[5] - pts[17])), 1.0)
+    out = []
+    for name in watch:
+        tip, pip = _WATCH_TIP_PIP[name]
+        inside = cv2.pointPolygonTest(poly, (float(pts[tip][0]), float(pts[tip][1])), True) > 0.08 * palm_w
+        extended = np.linalg.norm(P[tip] - P[WRIST]) > np.linalg.norm(P[pip] - P[WRIST])
+        if inside and extended:
+            out.append(name)
+    return out
+
+
+def frame_reliability(img_pts, features, frame_size, prev_img_pts=None, score=1.0,
+                      watch=("index", "middle", "thumb")):
+    """How far to trust this frame's landmarks: (0..1, {cue: factor}).
+
+    img_pts       (21, 2) landmarks in pixels      features   the 63 normalized values
+    frame_size    (width, height) in pixels        score      MediaPipe's handedness score
+    prev_img_pts  last frame's img_pts, or None    watch      fingers whose visibility matters
+                                                              for the state being held
+    """
+    pts = np.asarray(img_pts, dtype=float)
+    w, h = frame_size
+    span = max(max(np.linalg.norm(pts[a] - pts[b]) for a, b in _SHAPE_PALM_PAIRS), 1.0)
+    ramp = lambda v, lo, hi: float(np.clip((v - lo) / (hi - lo), MIN_FACTOR, 1.0))
+
+    poly = pts[list(_PALM_POLY)]
+    x, y = poly[:, 0], poly[:, 1]
+    area = 0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / span ** 2
+    parts = {"palm": ramp(area, PALM_AREA_MIN, PALM_AREA_OK)}
+
+    n_occluded = len(occluded_fingers(pts, features, watch)) if watch else 0
+    parts["occlusion"] = (1.0, 0.45, MIN_FACTOR)[min(n_occluded, 2)]
+
+    if prev_img_pts is not None:
+        move = pts - np.asarray(prev_img_pts, dtype=float)
+        move -= move.mean(axis=0)                      # whole-hand translation is not wobble
+        wobble = float(np.median(np.linalg.norm(move, axis=1))) / span
+        parts["motion"] = 1.0 - (1.0 - MIN_FACTOR) * float(np.clip(
+            (wobble - MOTION_OK) / (MOTION_MAX - MOTION_OK), 0.0, 1.0))
+    else:
+        parts["motion"] = 1.0
+
+    m = BORDER_MARGIN
+    at_edge = ((pts[:, 0] < m * w) | (pts[:, 0] > (1 - m) * w) |
+               (pts[:, 1] < m * h) | (pts[:, 1] > (1 - m) * h)).any()
+    parts["border"] = 0.5 if at_edge else 1.0
+    parts["score"] = ramp(score, 0.5, 0.9)
+
+    return float(np.prod(list(parts.values()))), parts
+
+
 def build_csv_header() -> list:
     """Column names for the STEP 2 dataset: 63 features, label, round."""
     header = []

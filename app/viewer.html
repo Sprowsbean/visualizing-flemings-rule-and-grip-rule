@@ -314,18 +314,26 @@ function updateSwitchUI(s) {
   }
 }
 
+// ---------- Receiving: ask Python for the latest results ----------
+// This page does no hand tracking. app/rotate.py owns the camera and writes its results into
+// one dictionary; this page fetches that as JSON from GET /rot every 33 ms (~30 times a second)
+// and stores the numbers as TARGETS. The draw loop (animate, at the bottom) then eases the 3D
+// scene toward those targets, so the motion looks smooth even though data arrives in steps.
+// Python never waits for us: each fetch simply returns whatever its latest frame produced.
 let busy = false;
 async function poll() {
-  if (busy) return;
+  if (busy) return;     // the previous request has not answered yet: skip this tick
   busy = true;
   try {
     const r = await fetch("/rot", { cache: "no-store" });
-    const s = await r.json();
+    const s = await r.json();                 // the same STATE dictionary as in rotate.py
+    // HOW IT MOVES: palm rotation, 21 joints, the three finger directions (all from Python)
     target.set(s.q[0], s.q[1], s.q[2], s.q[3]).normalize();
     if (s.lm) { s.lm.forEach((p, i) => lmTarget[i].set(p[0], p[1], p[2])); lmReady = true; }
     if (s.fingers) s.fingers.forEach((f, i) => fingerTarget[i].set(f[0], f[1], f[2]).normalize());
     hidden = s.hand && s.hidden ? s.hidden : [false, false, false];
     handSeen = !!s.hand;
+    // WHAT TO SHOW: the state StateLock chose (0 Idle, 1 Fleming, 2 Wire) and how strongly
     if (typeof s.mode === "number") setViewMode(s.mode);
     fade = typeof s.fade === "number" ? s.fade : 1;
     modelReady = s.model !== false;
@@ -639,6 +647,58 @@ const lmTarget = Array.from({ length: 21 }, () => new THREE.Vector3());
 const LM = Array.from({ length: 21 }, () => new THREE.Vector3());
 let lmReady = false;
 
+// ---------- Pose priors: fingers whose shape the state already defines ----------
+// MediaPipe guesses the joints it cannot see, and curled fingers are the ones most often hidden,
+// so the 3D hand went wonky exactly where the pose is known anyway. While a state is shown, the
+// fingers its rule defines are drawn from a template instead: Fleming's ring + pinky (curled),
+// and in the wire grip all four fingers (curled) plus the thumb laid along the wire. The palm
+// (wrist + knuckles) stays tracked, so the hand still turns with yours. Display only: arrows and
+// the wire come from rotate.py's finger directions, never from these joints.
+// Templates = median joint positions in palm coordinates over the recorded dataset, written by
+// tools/make_pose_templates.py (rerun it after collecting more data).
+// <pose-templates>
+const POSE_TEMPLATES = {
+  1: { 14: [-0.029, 0.921, 0.401], 15: [-0.029, 0.662, 0.378], 16: [-0.029, 0.585, 0.164], 18: [-0.185, 0.860, 0.323], 19: [-0.185, 0.663, 0.305], 20: [-0.185, 0.600, 0.133] },   // fleming: fist angles (85.0, 100.0, 65.0), converge 0.3
+  2: { 6: [0.350, 0.870, 0.428], 7: [0.350, 0.615, 0.406], 8: [0.350, 0.541, 0.201], 10: [0.214, 0.924, 0.431], 11: [0.214, 0.641, 0.406], 12: [0.214, 0.561, 0.186], 14: [0.088, 0.913, 0.404], 15: [0.088, 0.654, 0.381], 16: [0.088, 0.576, 0.167], 18: [-0.032, 0.861, 0.327], 19: [-0.032, 0.664, 0.310], 20: [-0.032, 0.601, 0.137] },   // wire_grip: fist angles (85.0, 100.0, 65.0), converge 0.5
+};
+// </pose-templates>
+const POSE = Array.from({ length: 21 }, () => new THREE.Vector3());   // what the 3D hand shows
+const priorWeight = { 1: 0, 2: 0 };     // 0 = tracked, 1 = template; eased so the switch never snaps
+const PRIOR_EASE = 0.18;                // per frame: ~0.2 s to blend in or out
+const PALM_PAIRS = [[0, 5], [0, 9], [0, 13], [0, 17], [5, 17]];
+
+function palmBasis(P) {   // the same palm frame as tools/make_pose_templates.py
+  const x = P[5].clone().sub(P[17]).normalize();
+  const y = P[9].clone().sub(P[0]);
+  y.addScaledVector(x, -y.dot(x)).normalize();
+  const z = new THREE.Vector3().crossVectors(x, y);
+  const scale = Math.max(...PALM_PAIRS.map(([a, b]) => P[a].distanceTo(P[b])));
+  return { o: P[0], x, y, z, scale };
+}
+
+function applyPosePriors() {
+  POSE.forEach((p, i) => p.copy(LM[i]));
+  for (const s of [1, 2]) {
+    const want = viewMode === s ? fade : 0;
+    priorWeight[s] += (want - priorWeight[s]) * PRIOR_EASE;
+    const w = priorWeight[s], tpl = POSE_TEMPLATES[s];
+    if (w < 0.01 || !tpl) continue;
+    const B = palmBasis(LM);
+    for (const [j, l] of Object.entries(tpl)) {
+      const at = B.o.clone().addScaledVector(B.x, l[0] * B.scale)
+                  .addScaledVector(B.y, l[1] * B.scale).addScaledVector(B.z, l[2] * B.scale);
+      POSE[j].lerp(at, w);
+    }
+    if (s === 2) {   // wire: the thumb lies along the (smoothed, snapped) wire direction
+      let p = POSE[2].clone();
+      for (const [a, b] of [[2, 3], [3, 4]]) {
+        p = p.clone().addScaledVector(wireDir, LM[a].distanceTo(LM[b]));
+        POSE[b].lerp(p, w);
+      }
+    }
+  }
+}
+
 // Finger arrows shoot out of the fingertips (index = B, middle = I, thumb = v); v x B starts at the middle tip
 const ARROW_SCALE = 0.6;                         // arrow length ~1.3 scene units
 const TIP_LM = [8, 12, 4];                       // arrows[i] -> fingertip landmark
@@ -825,7 +885,7 @@ const sticks = CONNECTIONS.map(c => { const m = new THREE.Mesh(new THREE.Cylinde
 const SKEL_SCALE = 18, SKEL_OFFSET = new THREE.Vector3(0, -1.3, 0);
 
 function updateSkeleton() {
-  const pts = LM.map(p => p.clone().sub(LM[0]).multiplyScalar(SKEL_SCALE).add(SKEL_OFFSET));
+  const pts = POSE.map(p => p.clone().sub(POSE[0]).multiplyScalar(SKEL_SCALE).add(SKEL_OFFSET));
   pts.forEach((p, i) => joints[i].position.copy(p));
   CONNECTIONS.forEach(([a, b], k) => {
     const d = pts[b].clone().sub(pts[a]), len = d.length(), st = sticks[k];
@@ -918,7 +978,7 @@ function aimBone(bone, r, targetDir) {
 function updateRig() {
   const R = handRig, side = R.sideLm;
   // 1) whole hand: palm orientation
-  const palmNow = palmQuat(LM[0], LM[5], LM[9], LM[side]);
+  const palmNow = palmQuat(POSE[0], POSE[5], POSE[9], POSE[side]);
   const wr = R.rest.get(R.wrist);
   const worldQ = palmNow.multiply(R.palmRest.clone().invert()).multiply(wr.world);
   R.wrist.quaternion.copy(wquat(R.wrist.parent).invert().multiply(worldQ));
@@ -927,7 +987,7 @@ function updateRig() {
   for (const f in R.chains) {
     const ids = FINGER_LM[f];
     R.chains[f].forEach((b, k) => {
-      const dir = LM[ids[k + 1]].clone().sub(LM[ids[k]]);
+      const dir = POSE[ids[k + 1]].clone().sub(POSE[ids[k]]);
       if (dir.lengthSq() > 1e-10) aimBone(b, R.rest.get(b), dir.normalize());
     });
   }
@@ -975,7 +1035,13 @@ addEventListener("drop", e => {
   if (file) loadModel(URL.createObjectURL(file), file.name, false);
 });
 
-// Render loop
+// ---------- Drawing: the render loop, ~60 times a second ----------
+// Runs on the browser's own clock, separate from poll(). Each pass:
+//   1. ease the finger directions toward the latest targets and snap them to axes (Clean mode)
+//   2. Fleming physics: v x B and the "does your middle finger match" check (updateGenerator)
+//   3. ease the 21 joints, fill in the fingers the state defines (pose priors), pose the 3D hand
+//   4. place the Fleming arrows or the wire + field rings, then render (3D) or draw the 2D view
+// Everything here is drawing: nothing is sent back to Python.
 function animate() {
   requestAnimationFrame(animate);
   rig.quaternion.slerp(target, 0.25);  // smooth follow (palm plate)
@@ -989,6 +1055,7 @@ function animate() {
   updateGenerator();
   if (lmReady) {
     LM.forEach((p, i) => p.lerp(lmTarget[i], 0.5));
+    applyPosePriors();                                                  // LM -> POSE (shown hand)
     if (mode3D) { if (handRig) updateRig(); else updateSkeleton(); }   // hand is 3D-only
   }
   document.getElementById("gen").style.opacity = 0.35 + 0.65 * fade;

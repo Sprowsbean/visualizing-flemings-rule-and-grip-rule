@@ -25,8 +25,8 @@ sys.path.insert(0, os.path.join(ROOT, "training"))
 import numpy as np
 import pandas as pd
 
-from hand_tracking import FEATURE_SETS  # noqa: E402
-from state_lock import LABEL_STATE, STATE_NAMES, StateLock  # noqa: E402
+from hand_tracking import FEATURE_SETS, apply_entry_gate  # noqa: E402
+from state_lock import LABEL_STATE, STATE_LABEL, STATE_NAMES, StateLock  # noqa: E402
 from train_classifier import DEFAULT_CSV_PATH, FEATURE_COLUMNS, build_models  # noqa: E402
 
 TAKE_ROWS = 60          # collect_poses.SAMPLES_PER_TAKE
@@ -44,13 +44,15 @@ def split_takes(data):
     return takes
 
 
-def replay(probs_rows, mode):
-    """Feed one take through a fresh StateLock; return the state shown per frame."""
+def replay(probs_rows, raw_rows, mode):
+    """Feed one take through a fresh StateLock, as the live app does (entry gate included);
+    return the state shown per frame."""
     lock = StateLock(mode)
     states, t = [], 0.0
-    for probs in probs_rows:
+    for probs, raw in zip(probs_rows, raw_rows):
         for _ in range(REPEAT):
-            states.append(lock.update(probs, t))
+            gated = apply_entry_gate(probs, raw, holding=STATE_LABEL.get(lock.state))
+            states.append(lock.update(gated, t))
             t += DT
     return states
 
@@ -88,7 +90,7 @@ def main():
         row["mistaken_for"] = (f"{wrong.value_counts().index[0]} ({len(wrong)})" if len(wrong) else "-")
 
         for mode in ("hold", "toggle"):
-            states = replay(probs_rows, mode)
+            states = replay(probs_rows, take[FEATURE_COLUMNS].values, mode)
             if want == 0:
                 # none / open_palm take: any time in state 1 or 2 is a mistake
                 bad = [s for s in states if s != 0]

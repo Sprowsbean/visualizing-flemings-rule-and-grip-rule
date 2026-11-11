@@ -268,15 +268,26 @@ Write down for each mode:
 
 ## Tuning (only if needed)
 
-The settings are in `app/state_lock.py`:
+The state logic is a sticky belief filter in `app/state_lock.py`. Each frame moves
+a belief over {idle, Fleming, wire}; a state starts at `ENTER_BELIEF` and is given
+up at `LEAVE_BELIEF`. Frames the tracker flags as unreliable (occluded finger, palm
+edge-on, hand mid-move) weigh less, and below `FREEZE_BELOW` the state freezes.
 
 | Setting | Default | Raise it if… | Lower it if… |
 |---|---|---|---|
-| `ENTER_CONF` | 0.6 | wrong states start by accident | real poses are slow to start |
-| `ENTER_FRAMES` | 10 (~0.33 s) | brief poses trigger states | entering feels slow |
+| `EVIDENCE_WEIGHT` | 0.3 (~8 frames to enter) | states react too slowly | brief poses trigger states |
+| `LEAK` | 0.01 | a state feels stuck | the state flickers |
+| `ENTER_BELIEF` | 0.8 | wrong states start by accident | real poses are slow to start |
+| `LEAVE_BELIEF` | 0.35 | the state lingers after you stop | the state drops during short misreads |
 | `STAY_CONF` | Fleming 0.3, Wire 0.4 | the state lingers after you stop | the state drops while you rotate |
-| `RELEASE_SEC` | 0.5 | it drops out during misreads | it lingers too long after release |
-| `TOGGLE_FRAMES` | 20 (~0.67 s) | toggle mode switches by accident | toggle mode switches too slowly |
+| `NONE_FITS` | Fleming 0.22, Wire 0.12 | it releases too fast | it lingers too long after release |
+| `FREEZE_BELOW` | 0.35 | the state changes while the hand is hidden | the state feels stuck when you rotate |
+| `FREEZE_MAX_SEC` | 2.0 | the state drops during long occlusions | a hidden hand holds the state too long |
+
+A pose can only **start** when its defining fingers are in place
+(`pose_entry_gates` in `app/hand_tracking.py`): Fleming needs index and middle out,
+ring curled and the thumb out; the wire needs index and middle curled and the thumb
+out. Staying in a state is never gated.
 
 After changing any of these, run `python -m unittest discover -s tests` and
 `python tools/simulate_trigger_modes.py` again.

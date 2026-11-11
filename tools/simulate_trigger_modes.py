@@ -31,7 +31,8 @@ LABELS = ["open_palm", "fleming", "wire_grip", "none"]
 # Misread bursts while a pose is genuinely held.
 BURST_START_PROB = 0.03      # chance per frame that a misread burst starts (~1/s)
 BURST_FRAMES = (3, 12)       # 0.1 - 0.4 s
-HIDDEN_IN_BURST = 0.5        # Fleming bursts where the tracker flags one finger hidden
+OCCLUDED_IN_BURST = 0.5      # share of misread bursts the tracker itself flags as unreliable
+LOW_TRUST = 0.2              # reliability of an occluded / edge-on frame (hand_tracking.frame_reliability)
 
 
 def _normalise(p):
@@ -74,8 +75,17 @@ def moving(rng):
     return _normalise(p)
 
 
+def near_miss_fleming(rng):
+    """Two of the three Fleming fingers (peace sign, L/gun): half reads as fleming."""
+    p = {k: rng.uniform(0.0, 0.04) for k in LABELS}
+    p["fleming"] = rng.uniform(0.35, 0.6)
+    p["none"] = 1.0 - p["fleming"]
+    return _normalise(p)
+
+
 # A scenario is a list of segments: (kind, seconds). kind is a label being
-# held, "relax", "tucked", "move", "flash:<label>", or "lost".
+# held, "<label>_occluded" (held, but misread on frames the tracker flags as
+# unreliable), "relax", "tucked", "nearmiss", "move", "flash:<label>", or "lost".
 SCENARIOS = {
     "Explore Fleming 6 s, relax": [
         ("open_palm", 1.0), ("move", 0.3), ("fleming", 6.0), ("move", 0.3), ("relax", 3.0)],
@@ -92,38 +102,50 @@ SCENARIOS = {
         ("fleming", 2.0), ("lost", 0.3), ("fleming", 2.0), ("lost", 3.0)],
     "Wire then thumb-tucked fist": [
         ("wire_grip", 3.0), ("move", 0.2), ("tucked", 3.0)],
+    "Fleming, fingers occluded 1.5 s": [
+        ("fleming", 2.0), ("fleming_occluded", 1.5), ("fleming", 2.0), ("relax", 2.0)],
+    "Wire, thumb occluded 1.5 s": [
+        ("wire_grip", 2.0), ("wire_grip_occluded", 1.5), ("wire_grip", 2.0), ("relax", 2.0)],
+    "Near-miss gesture held 6 s": [
+        ("relax", 1.0), ("nearmiss", 6.0), ("relax", 1.0)],
 }
 
 
 def frames_for(scenario, rng):
-    """Yield (probs, hidden, intended_state, is_held_segment, segment_index)."""
+    """Yield (probs, reliability, intended_state, is_held_segment, segment_index)."""
     for idx, (kind, seconds) in enumerate(scenario):
         n = int(round(seconds * FPS))
         burst_left = 0
         for _ in range(n):
-            hidden = [False, False, False]
+            trust = rng.uniform(0.85, 1.0)
             if kind == "exit_palm":
-                yield held("open_palm", rng, False), hidden, 0, False, idx
+                yield held("open_palm", rng, False), trust, 0, False, idx
+            elif kind.endswith("_occluded"):
+                label = kind[:-len("_occluded")]
+                yield held(label, rng, True), LOW_TRUST, LABEL_STATE[label], True, idx
             elif kind in LABEL_STATE or kind == "fleming_hard":
                 hard = kind == "fleming_hard"
                 if burst_left == 0 and rng.random() < (0.02 if hard else BURST_START_PROB):
                     burst_left = rng.randint(*((15, 24) if hard else BURST_FRAMES))
+                    burst_flagged = rng.random() < OCCLUDED_IN_BURST
                 in_burst = burst_left > 0
                 burst_left = max(burst_left - 1, 0)
                 probs = held(kind, rng, in_burst)
-                if in_burst and kind.startswith("fleming") and rng.random() < HIDDEN_IN_BURST:
-                    hidden[rng.randrange(3)] = True
-                yield probs, hidden, LABEL_STATE[kind.replace("_hard", "")], True, idx
+                if in_burst and burst_flagged:
+                    trust = LOW_TRUST
+                yield probs, trust, LABEL_STATE[kind.replace("_hard", "")], True, idx
             elif kind.startswith("flash:"):
-                yield held(kind.split(":")[1], rng, False), hidden, 0, False, idx
+                yield held(kind.split(":")[1], rng, False), trust, 0, False, idx
             elif kind == "relax":
-                yield relaxed(rng), hidden, 0, False, idx
+                yield relaxed(rng), trust, 0, False, idx
             elif kind == "tucked":
-                yield near_miss_tucked_fist(rng), [True, True, False], 0, False, idx
+                yield near_miss_tucked_fist(rng), trust, 0, False, idx
+            elif kind == "nearmiss":
+                yield near_miss_fleming(rng), trust, 0, False, idx
             elif kind == "move":
-                yield moving(rng), hidden, None, False, idx
+                yield moving(rng), rng.uniform(0.3, 0.6), None, False, idx   # a moving hand is less reliable
             elif kind == "lost":
-                yield None, hidden, None, False, idx
+                yield None, 1.0, None, False, idx
 
 
 def run(mode, scenario, rng):
@@ -133,10 +155,10 @@ def run(mode, scenario, rng):
          "linger_s": 0.0, "false_entries": 0, "latencies": []}
     seg_start_state, prev_state, prev_seg, reached = None, 0, -1, False
     seg_frame = 0
-    for probs, hidden, intended, is_held, seg in frames_for(scenario, rng):
+    for probs, trust, intended, is_held, seg in frames_for(scenario, rng):
         if seg != prev_seg:
             prev_seg, seg_frame, reached = seg, 0, False
-        state = lock.update(probs, t, hidden)
+        state = lock.update(probs, t, trust)
         t += DT
         seg_frame += 1
 

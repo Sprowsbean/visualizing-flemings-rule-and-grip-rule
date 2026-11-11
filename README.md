@@ -32,6 +32,7 @@ training/     🧪 BUILD THE MODEL
 tools/        🧪 TEST / ANALYSIS ONLY (never needed to run the app)
   replay_recorded_takes.py  where the classifier makes mistakes (leave-one-take-out)
   simulate_trigger_modes.py hold vs toggle on scripted, noisy classifier output
+  make_pose_templates.py    finger templates for the 3D hand (rerun after collecting data)
 tests/        🧪 unit tests (StateLock)
 docs/         WORKFLOW.md: full collect -> train -> test -> run guide
 ```
@@ -54,6 +55,7 @@ Standalone Windows build: `build_exe.bat` -> `dist\rotate.exe` (bundles `app/` o
 ```
 python training/collect_poses.py     # p open_palm, f fleming, g wire_grip, x none; h = next variation; n = new round
 python training/train_classifier.py  # -> app/models/pose_model.pkl, reports in training/reports/
+python tools/make_pose_templates.py  # -> finger templates for the 3D hand in app/viewer.html
 python app/pose_classifier.py        # live check of the model
 ```
 Collect at least 5 rounds (change distance 40-70 cm, position, lighting between
@@ -88,6 +90,14 @@ python tools/replay_recorded_takes.py   # classifier mistakes on recorded takes
 
 Rest pose (right hand): index at camera, thumb up, middle pointing left.
 Physics check: predicted current = v x B (amber arrow).
+
+## Pose priors (3D hand)
+While a state is shown, the fingers its rule defines are drawn from a template
+instead of from MediaPipe's joints, which are often guessed when those fingers
+are hidden: Fleming's ring and pinky, and the wire grip's four fingers (with the
+thumb laid along the wire). The palm stays tracked and the switch blends over
+about 0.2 s. Display only: the arrows and the wire come from the finger
+directions in `app/rotate.py`.
 
 ## Wire, state 2
 Thumb = current I along the wire (green); curled fingers = magnetic field B (red

@@ -78,8 +78,10 @@ def _run_standalone_test() -> None:
     import cv2
     import mediapipe as mp
 
-    from state_lock import STATE_NAMES, StateLock
-    from hand_tracking import get_handedness_label_and_score
+    import numpy as np
+
+    from state_lock import STATE_LABEL, STATE_NAMES, StateLock
+    from hand_tracking import apply_entry_gate, frame_reliability, get_handedness_label_and_score
 
     classifier = PoseClassifier()
     if not classifier.ready:
@@ -89,6 +91,8 @@ def _run_standalone_test() -> None:
     mp_hands = mp.solutions.hands
     mp_drawing = mp.solutions.drawing_utils
     lock = StateLock("hold")
+    prev_pts = None
+    watch = {0: (), 1: ("index", "middle", "thumb"), 2: ("thumb",)}
 
     cap = cv2.VideoCapture(0)
     if not cap.isOpened():
@@ -103,18 +107,26 @@ def _run_standalone_test() -> None:
             frame = cv2.flip(frame, 1)
             results = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
 
-            probs, note = None, "No hand detected"
+            probs, note, trust, pts = None, "No hand detected", 1.0, None
             if results.multi_hand_landmarks:
                 hand = results.multi_hand_landmarks[0]
                 mp_drawing.draw_landmarks(frame, hand, mp_hands.HAND_CONNECTIONS)
-                handedness, _ = get_handedness_label_and_score(results)
+                handedness, score = get_handedness_label_and_score(results)
                 if handedness == "Left":
                     note = "Left hand - this model is right-hand only"
                 else:
-                    probs = classifier.probabilities(hand, "Right")
+                    # Same chain as rotate.py: classify, entry gate, reliability
+                    fh, fw = frame.shape[:2]
+                    features = normalize_landmarks(hand, "Right")
+                    pts = np.array([[lm.x * fw, lm.y * fh] for lm in hand.landmark])
+                    probs = apply_entry_gate(classifier.probabilities(hand, "Right"), features,
+                                             holding=STATE_LABEL.get(lock.state))
+                    trust, _ = frame_reliability(pts, features, (fw, fh), prev_pts, score or 1.0,
+                                                 watch[lock.state])
                     note = None
+            prev_pts = pts
 
-            state = lock.update(probs, time.perf_counter())
+            state = lock.update(probs, time.perf_counter(), trust)
 
             if probs:
                 label = max(probs, key=probs.get)
@@ -134,7 +146,8 @@ def _run_standalone_test() -> None:
                 cv2.rectangle(frame, (10, h - 35), (10 + int(200 * lock.progress), h - 25), (0, 255, 255), -1)
                 cv2.putText(frame, f"-> {STATE_NAMES[lock.candidate]}", (220, h - 25),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-            cv2.putText(frame, f"fade {lock.fade:.2f}   changes {lock.changes}   ESC quit",
+            cv2.putText(frame, f"trust {trust:.2f}{' FROZEN' if lock.frozen else ''}   fade {lock.fade:.2f}   "
+                               f"changes {lock.changes}   ESC quit",
                         (10, h - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
 
             cv2.imshow("STEP 4 - Pose Recognition", frame)

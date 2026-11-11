@@ -49,8 +49,9 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
+from hand_tracking import apply_entry_gate, frame_reliability, normalize_landmarks
 from pose_classifier import PoseClassifier
-from state_lock import STATE_NAMES, StateLock
+from state_lock import STATE_LABEL, STATE_NAMES, StateLock
 
 PORT = 8000
 # viewer.html, models/ and assets/ sit next to this script (or inside the .exe bundle).
@@ -67,22 +68,39 @@ POSE_MODEL_NAME = "pose_model.pkl"
 # -> your point of view in Three.js (x = your right, y up, z toward your eyes)
 P = np.diag([-1.0, -1.0, 1.0])
 
+# ---------------------------------------------------------------------------
+# How Python and the browser talk
+# ---------------------------------------------------------------------------
+# This file does all the seeing and deciding; app/viewer.html only draws. They
+# share ONE dictionary, STATE, like a whiteboard:
+#   - the camera loop in main() overwrites it every frame (set_state),
+#   - a tiny web server (Handler, below) hands it to the browser as JSON when the
+#     page asks for GET /rot -- about 30 times a second, on the browser's own timer.
+# Neither side waits for the other; the browser always gets the latest results.
+# No images ever leave Python, only these numbers (~2 KB per request).
 STATE = {"q": [0, 0, 0, 1], "fingers": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "lm": None,
          "yaw": 0, "pitch": 0, "roll": 0,
          "hidden": [False, False, False],
          "locked": False, "hand": False,
          # viewer state from the pose classifier + StateLock
          "mode": 0, "trigger": "hold", "candidate": None, "progress": 0.0, "fade": 1.0,
+         "reliability": 1.0, "frozen": False,
          "label": None, "conf": 0.0, "model": None, "left": False, "changes": 0}   # model: None = still loading
-STATE_LOCK = threading.Lock()
+STATE_LOCK = threading.Lock()   # the server thread reads STATE while main() writes it
 
 
 def set_state(**kw):
+    """Write results onto the whiteboard (called from the camera loop)."""
     with STATE_LOCK:
         STATE.update(kw)
 
 
 class Handler(BaseHTTPRequestHandler):
+    """The whole web API, built on Python's standard http.server (no FastAPI needed):
+         GET /          -> viewer.html (the page)
+         GET /rot       -> STATE as JSON (the live results the page polls)
+         GET /hand.glb  -> the 3D hand model (and other model/texture files)"""
+
     def do_GET(self):
         if self.path.startswith("/rot"):
             with STATE_LOCK:
@@ -122,6 +140,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def start_server():
+    """Start the web server in a background thread and open the viewer in the browser."""
     srv = ThreadingHTTPServer(("localhost", PORT), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://localhost:{PORT}"
@@ -445,6 +464,13 @@ def find_pose_model():
 
 
 def main():
+    """The camera loop. Per frame:
+      1. grab a frame, find the hand's 21 landmarks (MediaPipe)
+      2. HOW IT MOVES: smooth the landmarks, finger directions with depth from foreshortening
+      3. WHAT TO SHOW: classify the pose, apply the entry gate, score how trustworthy the frame is
+      4. StateLock turns those into the state on screen (0 Idle, 1 Fleming, 2 Wire)
+      5. write everything to STATE for the browser, draw the HUD in the camera window
+    """
     server = start_server()
     cap = cv2.VideoCapture(0)
     mp_hands = mp.solutions.hands
@@ -457,7 +483,7 @@ def main():
     lock = StateLock("hold")
     if not classifier.ready:
         print(f"{POSE_MODEL_NAME} not found: staying in Idle. Train it with\n"
-              f"  python train_classifier.py --data pose_data.csv --model pose_model.pkl\n"
+              f"  python training/train_classifier.py\n"
               f"or force a state with the 0 / 1 / 2 keys.")
     set_state(model=classifier.ready, trigger=lock.mode)
 
@@ -471,8 +497,12 @@ def main():
     recording = None    # 'l' starts a guided, self-stopping diagnostics recording (debug_logs/)
     overlay = True      # 'o' toggles the live diagnostics overlay in this window
     diag = None
+    prev_img_pts = None  # last frame's landmarks, for the reliability score's wobble cue
+    # Fingers whose visibility matters for the state being held (hand_tracking.frame_reliability)
+    watch_by_state = {0: (), 1: ("index", "middle", "thumb"), 2: ("thumb",)}
 
     while cap.isOpened():
+        # 1. Grab a frame and find the hand ------------------------------------------------
         ok, frame = cap.read()
         if not ok:
             break
@@ -481,10 +511,11 @@ def main():
         res = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         now = time.perf_counter()
 
-        probs, hidden, left = None, None, False
+        probs, hidden, left, reliability = None, None, False, 1.0
         if res.multi_hand_world_landmarks:
             img_lm = res.multi_hand_landmarks[0]
-            new_label = res.multi_handedness[0].classification[0].label
+            handed = res.multi_handedness[0].classification[0]
+            new_label = handed.label
             if label and new_label != label:
                 props.reset()   # switching hands: learned finger proportions no longer apply
             label = new_label
@@ -493,6 +524,7 @@ def main():
             raw[:, 0] *= -1  # undo mirror so geometry matches the real hand
             raw[:, 2] *= depth_sign
 
+            # 2. HOW IT MOVES -------------------------------------------------------------------
             # Smooth landmarks: steady when still, responsive when moving
             lm = smoother(raw, now)
             drawer.draw_landmarks(frame, img_lm, mp_hands.HAND_CONNECTIONS)
@@ -510,15 +542,28 @@ def main():
                         "thumb_px": float(np.linalg.norm(img_pts[4] - img_pts[2])),
                         "thumb_view": P @ F[:, 2], "base": img_pts[2], "tip": img_pts[4]}
 
-            # WHAT to show: classify the hand shape (image landmarks, as collected). Right hand only.
+            # 3. WHAT TO SHOW -------------------------------------------------------------------
+            # Classify the hand shape (image landmarks, as collected). Right hand only.
+            # How far to trust this frame: an occluded or edge-on hand is not evidence for a change.
+            # A pose may only START when its defining fingers are in place (entry gate).
             if not left:
-                probs = classifier.probabilities(img_lm, "Right")
+                features = normalize_landmarks(img_lm, "Right")
+                probs = apply_entry_gate(classifier.probabilities(img_lm, "Right"), features,
+                                         holding=STATE_LABEL.get(lock.state))
+                reliability, _ = frame_reliability(
+                    img_pts, features, (w, h), prev_img_pts,
+                    handed.score, watch_by_state[lock.state])
+            prev_img_pts = img_pts
         else:
             lm = F = None
             diag = None
+            prev_img_pts = None
             smoother.reset()
 
-        mode = lock.update(probs, now, hidden)
+        # 4. Decide the state. StateLock keeps a running belief and only changes the state once
+        #    it is sure; untrustworthy frames count less (or not at all), so a hidden finger does
+        #    not flip it. probs=None (no hand) counts as "not holding the pose".
+        mode = lock.update(probs, now, reliability)
 
         # Zero reference follows state 1: captured on entry, dropped on exit
         if mode != prev_mode:
@@ -527,10 +572,12 @@ def main():
             R0 = frame_from_dirs(F)
         prev_mode = mode
 
+        # 5. Publish: everything the browser needs goes onto the whiteboard -------------------
         top = max(probs, key=probs.get) if probs else None
         set_state(mode=mode, trigger=lock.mode, candidate=lock.candidate,
                   progress=round(lock.progress, 3), fade=round(lock.fade, 3),
                   label=top, conf=round(probs[top], 3) if top else 0.0,
+                  reliability=round(reliability, 2), frozen=lock.frozen,
                   left=left, changes=lock.changes)
 
         if F is not None:
@@ -543,7 +590,8 @@ def main():
                 cv2.putText(frame, "Hidden: " + ", ".join(hid_names) + " (check paused)", (20, h - 90),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
 
-            # 3D viewer: absolute finger directions from YOUR point of view
+            # 3D viewer: absolute finger directions from YOUR point of view (P flips the camera's
+            # axes to yours), plus all 21 joints so the browser can pose its 3D hand model
             q = Rot.from_matrix(P @ palm_frame(lm)).as_quat()  # palm plate [x, y, z, w]
             set_state(q=q.tolist(), fingers=(P @ F).T.tolist(),
                       lm=(P @ lm.T).T.tolist(),   # all 21 joints for the hand model
@@ -579,6 +627,9 @@ def main():
         elif top:
             cv2.putText(frame, f"Pose: {top} {probs[top]:.2f}", (w - 260, 78),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+            held = "  (state frozen)" if lock.frozen else ""
+            cv2.putText(frame, f"Trust: {reliability:.2f}{held}", (w - 260, 98),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255) if lock.frozen else (200, 200, 200), 1)
         if lock.candidate is not None and lock.progress > 0:
             draw_progress(frame, lock.progress, f"Switching to {STATE_NAMES[lock.candidate]}...",
                           MODE_COLORS[lock.candidate])
