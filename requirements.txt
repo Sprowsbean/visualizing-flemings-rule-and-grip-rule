@@ -1,7 +1,15 @@
-opencv-python
+# Python 3.9-3.12 (MediaPipe 0.10.14 has no wheels for newer Python). Tested on 3.11.9.
+# Install: pip install -r requirements.txt
+
+# App (python app/rotate.py)
 mediapipe==0.10.14
-scipy
-numpy
-# pose classifier: same versions that train pose_model.pkl, so the pickle loads
+opencv-python==4.10.0.84
+numpy==1.26.4            # MediaPipe 0.10.14 needs numpy 1.x
+scipy>=1.11              # rotations for roll / pitch / yaw
+# pose classifier: same versions that trained app/models/pose_model.pkl, so the pickle loads
 scikit-learn==1.5.1
 joblib==1.4.2
+
+# Training and analysis (training/, tools/)
+pandas==2.2.2
+matplotlib==3.9.0        # confusion-matrix images (optional)

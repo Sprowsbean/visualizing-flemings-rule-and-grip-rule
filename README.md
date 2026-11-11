@@ -41,10 +41,19 @@ Run everything from the project folder. Scripts find their files relative to
 their own location, so the working directory does not matter.
 
 ## Run the app (deploy)
+Needs Python 3.9-3.12 and a webcam. First time, on Windows:
 ```
+git clone https://github.com/Sprowsbean/duck_cv.git
+cd duck_cv
+python -m venv venv
+venv\Scripts\activate
 pip install -r requirements.txt
 python app/rotate.py
 ```
+(macOS / Linux: `source venv/bin/activate` instead of `venv\Scripts\activate`.)
+
+After that, only the last command: `python app/rotate.py`. It opens the camera
+window and the viewer in your browser; press `q` in the camera window to quit.
 Browser opens at http://localhost:8000. Without `app/models/pose_model.pkl` the
 viewer stays in Idle; use the `0 / 1 / 2` keys to force a state. You can also
 drag another .glb hand model onto the page.
