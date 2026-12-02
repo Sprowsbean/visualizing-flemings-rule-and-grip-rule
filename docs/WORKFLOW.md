@@ -1,7 +1,7 @@
 # Workflow: collect data → train → test → run
 
 This guide takes you from no data to the working three-state hand viewer.
-Follow the steps in order. Every command runs from the project folder (`D:\duck_cv`).
+Follow the steps in order. Every command runs from the project folder (the cloned `visualizing-flemings-rule-and-grip-rule` folder).
 
 ```
 STEP 1  setup                 once

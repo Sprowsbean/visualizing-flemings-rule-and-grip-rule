@@ -1,4 +1,4 @@
-# Hand Rotation + Right-Hand Rules (duck_cv)
+# Visualizing Fleming's Rule and the Grip Rule
 
 Webcam hand tracking (MediaPipe) drives a live Three.js viewer with a rigged hand
 model. A trained pose classifier picks which physics rule to show; finger-shape
@@ -43,8 +43,8 @@ their own location, so the working directory does not matter.
 ## Run the app (deploy)
 Needs Python 3.9-3.12 and a webcam. First time, on Windows:
 ```
-git clone https://github.com/Sprowsbean/duck_cv.git
-cd duck_cv
+git clone https://github.com/Sprowsbean/visualizing-flemings-rule-and-grip-rule.git
+cd visualizing-flemings-rule-and-grip-rule
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
