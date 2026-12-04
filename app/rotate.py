@@ -22,7 +22,10 @@ Second finger = Current (I). Physics: I points along v x B (amber arrow in the v
 Wire (state 2): thumb = current I along the wire, curled fingers = direction of the circular
 field B around it (B = mu0 I / 2 pi r).
 
-Controls (camera window):
+The camera view (with its HUD) is shown inside the browser page, in a panel on the left.
+Add --window to also open the separate OpenCV camera window:  python app/rotate.py --window
+
+Controls (keys in the browser page, buttons in its camera panel, or keys in the OpenCV window):
   t      switch trigger mode: hold (state lasts while the pose is held, default) / toggle
   c      re-capture the zero reference for roll/pitch/yaw (it is captured on entering state 1)
   0 1 2  force a state (demo / no model yet)
@@ -30,7 +33,7 @@ Controls (camera window):
   o      show / hide the live diagnostics overlay (scale, hand distance, thumb tilt)
   l      guided diagnostics recording: timed steps with on-screen prompts, stops by itself
          (debug_logs/thumb_*.csv + bones_*.csv); press l again to stop early
-  q      quit
+  q      quit (OpenCV window only; in the browser use the Quit button, or Ctrl+C in the terminal)
 
 Use your RIGHT hand.
 
@@ -41,13 +44,17 @@ import cv2
 import numpy as np
 import mediapipe as mp
 from scipy.spatial.transform import Rotation as Rot
+import argparse
 import json
 import os
+import signal
 import sys
 import threading
 import time
 import webbrowser
+from collections import deque
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlparse
 
 from hand_tracking import apply_entry_gate, frame_reliability, normalize_landmarks
 from pose_classifier import PoseClassifier
@@ -77,7 +84,8 @@ P = np.diag([-1.0, -1.0, 1.0])
 #   - a tiny web server (Handler, below) hands it to the browser as JSON when the
 #     page asks for GET /rot -- about 30 times a second, on the browser's own timer.
 # Neither side waits for the other; the browser always gets the latest results.
-# No images ever leave Python, only these numbers (~2 KB per request).
+# The numbers are ~2 KB per request. The camera picture (with the HUD drawn on it) is
+# streamed separately on GET /video, only while the page's camera panel is open.
 STATE = {"q": [0, 0, 0, 1], "fingers": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "lm": None,
          "yaw": 0, "pitch": 0, "roll": 0,
          "hidden": [False, False, False],
@@ -85,8 +93,41 @@ STATE = {"q": [0, 0, 0, 1], "fingers": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "lm": 
          # viewer state from the pose classifier + StateLock
          "mode": 0, "trigger": "hold", "candidate": None, "progress": 0.0, "fade": 1.0,
          "reliability": 1.0, "frozen": False,
-         "label": None, "conf": 0.0, "model": None, "left": False, "changes": 0}   # model: None = still loading
+         "label": None, "conf": 0.0, "model": None, "left": False, "changes": 0,   # model: None = still loading
+         # camera-panel switches, so the page's buttons show what is on
+         "overlay": True, "recording": False, "depth_sign": 1}
 STATE_LOCK = threading.Lock()   # the server thread reads STATE while main() writes it
+
+# Camera picture for the page: main() JPEG-encodes each finished frame (only while a page is
+# watching) and the /video handler sends it as an MJPEG stream, which an <img> plays directly.
+VIDEO = {"jpg": None, "seq": 0, "clients": 0}
+VIDEO_COND = threading.Condition()   # wakes the /video handlers when a new frame is ready
+STOPPING = threading.Event()         # set on quit, so open /video streams end
+JPEG_QUALITY = 75                    # ~40 KB per 640 x 480 frame
+# Keys pressed in the page (POST /key) wait here until the camera loop picks them up.
+WEB_KEYS = "tc012odlq"
+KEY_QUEUE = deque(maxlen=16)
+
+
+def publish_frame(frame):
+    """Hand the finished camera frame to any open /video streams."""
+    with VIDEO_COND:
+        if VIDEO["clients"] == 0:
+            return                  # nobody is watching: skip the JPEG encode
+    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+    if ok:
+        with VIDEO_COND:
+            VIDEO["jpg"] = buf.tobytes()
+            VIDEO["seq"] += 1
+            VIDEO_COND.notify_all()
+
+
+def next_web_key():
+    """The oldest key pressed in the page, as a key code like cv2.waitKey's, or -1."""
+    try:
+        return ord(KEY_QUEUE.popleft())
+    except IndexError:
+        return -1
 
 
 def set_state(**kw):
@@ -99,9 +140,14 @@ class Handler(BaseHTTPRequestHandler):
     """The whole web API, built on Python's standard http.server (no FastAPI needed):
          GET /          -> viewer.html (the page)
          GET /rot       -> STATE as JSON (the live results the page polls)
+         GET /video     -> the camera picture with its HUD, as an MJPEG stream
+         POST /key?k=t  -> a key pressed in the page (same keys as the camera window)
          GET /hand.glb  -> the 3D hand model (and other model/texture files)"""
 
     def do_GET(self):
+        if self.path.startswith("/video"):
+            self._stream_video()
+            return
         if self.path.startswith("/rot"):
             with STATE_LOCK:
                 body = json.dumps(STATE).encode()
@@ -134,6 +180,46 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        # The custom header makes a browser refuse to send this from any other website
+        # (cross-site requests with custom headers need a CORS permission we never grant).
+        if not self.path.startswith("/key") or self.headers.get("X-Viewer") != "1":
+            self.send_error(403)
+            return
+        k = parse_qs(urlparse(self.path).query).get("k", [""])[0]
+        if len(k) != 1 or k not in WEB_KEYS:
+            self.send_error(400)
+            return
+        KEY_QUEUE.append(k)
+        self.send_response(204)
+        self.end_headers()
+
+    def _stream_video(self):
+        """Send each new camera frame as one part of a multipart/x-mixed-replace response."""
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with VIDEO_COND:
+            VIDEO["clients"] += 1
+            seen = VIDEO["seq"]
+        try:
+            while not STOPPING.is_set():
+                with VIDEO_COND:
+                    VIDEO_COND.wait_for(lambda: VIDEO["seq"] != seen or STOPPING.is_set(), timeout=1.0)
+                    if VIDEO["seq"] == seen:
+                        continue            # no new frame yet (or quitting): check again
+                    jpg, seen = VIDEO["jpg"], VIDEO["seq"]
+                self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n"
+                                 b"Content-Length: %d\r\n\r\n" % len(jpg))
+                self.wfile.write(jpg)
+                self.wfile.write(b"\r\n")
+        except OSError:
+            pass                            # the page closed the stream (tab closed, panel hidden)
+        finally:
+            with VIDEO_COND:
+                VIDEO["clients"] -= 1
 
     def log_message(self, *args):
         pass  # keep the console quiet
@@ -469,8 +555,17 @@ def main():
       2. HOW IT MOVES: smooth the landmarks, finger directions with depth from foreshortening
       3. WHAT TO SHOW: classify the pose, apply the entry gate, score how trustworthy the frame is
       4. StateLock turns those into the state on screen (0 Idle, 1 Fleming, 2 Wire)
-      5. write everything to STATE for the browser, draw the HUD in the camera window
+      5. write everything to STATE for the browser, draw the HUD on the camera frame and
+         send that frame to the page's camera panel (and the OpenCV window with --window)
     """
+    parser = argparse.ArgumentParser(description="Hand tracker + live 3D viewer at http://localhost:8000")
+    parser.add_argument("--window", action="store_true",
+                        help="also show the separate OpenCV camera window (the page shows the camera anyway)")
+    args = parser.parse_args()
+    show_window = args.window
+    # Ctrl+C in the terminal ends the loop normally, so the camera and any recording are closed
+    signal.signal(signal.SIGINT, lambda *_: STOPPING.set())
+
     server = start_server()
     cap = cv2.VideoCapture(0)
     mp_hands = mp.solutions.hands
@@ -501,7 +596,7 @@ def main():
     # Fingers whose visibility matters for the state being held (hand_tracking.frame_reliability)
     watch_by_state = {0: (), 1: ("index", "middle", "thumb"), 2: ("thumb",)}
 
-    while cap.isOpened():
+    while cap.isOpened() and not STOPPING.is_set():
         # 1. Grab a frame and find the hand ------------------------------------------------
         ok, frame = cap.read()
         if not ok:
@@ -646,9 +741,18 @@ def main():
             else:
                 recording = None
         draw_legend(frame, mode)
-        cv2.imshow("Hand Rotation - Finger Axes (3D)", frame)
+        set_state(overlay=overlay, recording=recording is not None, depth_sign=int(depth_sign))
+        publish_frame(frame)                     # the page's camera panel
 
-        key = cv2.waitKey(1) & 0xFF
+        # Keys: from the OpenCV window (with --window), else the oldest one pressed in the page
+        key = -1
+        if show_window:
+            cv2.imshow("Hand Rotation - Finger Axes (3D)", frame)
+            key = cv2.waitKey(1) & 0xFF
+            if key == 255:
+                key = -1
+        if key < 0:
+            key = next_web_key()
         if key == ord('c') and F is not None and mode == 1:
             R0 = frame_from_dirs(F)   # re-capture reference now
         elif key == ord('t'):
@@ -675,6 +779,9 @@ def main():
 
     if recording is not None:
         recording.close()
+    STOPPING.set()                           # end any open /video streams
+    with VIDEO_COND:
+        VIDEO_COND.notify_all()
     server.shutdown()
     cap.release()
     hands.close()

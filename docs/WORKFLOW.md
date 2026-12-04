@@ -218,15 +218,19 @@ then go back to STEP 4.
 python app/rotate.py
 ```
 
-The browser opens at http://localhost:8000. Keep the camera window focused for keys.
+The browser opens at http://localhost:8000. The camera view, with the tracker's
+HUD drawn on it, is in a panel on the left of the page; the 3D scene is beside it.
+Press the keys anywhere on the page or click the panel's buttons. Add `--window`
+to also open the separate OpenCV camera window.
 
-| Key (camera window) | Does |
+| Key (in the page) | Does |
 |---|---|
 | `t` | trigger mode: **hold** (default) / **toggle** |
 | `c` | re-capture the zero reference for roll/pitch/yaw (state 1) |
 | `0` `1` `2` | force a state (for demos) |
 | `d` | flip depth sign if toward/away looks reversed |
-| `q` | quit |
+| `o` / `l` | diagnostics overlay on the camera picture / guided diagnostics recording |
+| quit | **Quit tracker** in the panel (click twice), or Ctrl+C in the terminal |
 
 What you should see:
 - **Idle:** the plane and the hand, nothing else.
@@ -323,4 +327,5 @@ After changing any of these, run `python -m unittest discover -s tests` and
 | Viewer stuck in Idle | `app/models/pose_model.pkl` is missing (STEP 4), or press `1`/`2` to force |
 | Wire triggers on any fist | more `none` takes of a thumb-tucked fist, then retrain |
 | Fleming drops while rotating | more Fleming "slowly rotate" takes, then retrain |
-| Arrows point toward/away the wrong way | press `d` in the camera window |
+| Arrows point toward/away the wrong way | press `d` in the viewer page |
+| Viewer: camera panel says "No camera picture" | the tracker is starting or stopped; it reconnects by itself within 2 s of rotate.py running |

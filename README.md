@@ -52,11 +52,14 @@ python app/rotate.py
 ```
 (macOS / Linux: `source venv/bin/activate` instead of `venv\Scripts\activate`.)
 
-After that, only the last command: `python app/rotate.py`. It opens the camera
-window and the viewer in your browser; press `q` in the camera window to quit.
-Browser opens at http://localhost:8000. Without `app/models/pose_model.pkl` the
-viewer stays in Idle; use the `0 / 1 / 2` keys to force a state. You can also
-drag another .glb hand model onto the page.
+After that, only the last command: `python app/rotate.py`. It opens the viewer
+in your browser at http://localhost:8000: the camera view (with the tracker's
+HUD) sits in a panel on the left and the 3D scene beside it, so everything is on
+one page. Drag the panel's edge to resize it, or hide it with the **Camera**
+button. To quit, click **Quit tracker** twice in the panel, or press Ctrl+C in
+the terminal. Add `--window` to also open the separate OpenCV camera window.
+Without `app/models/pose_model.pkl` the viewer stays in Idle; use **Force 0 / 1 / 2**
+to force a state. You can also drag another .glb hand model onto the page.
 
 Standalone Windows build: `build_exe.bat` -> `dist\rotate.exe` (bundles `app/` only).
 
@@ -79,7 +82,9 @@ python tools/simulate_trigger_modes.py  # hold vs toggle, scripted noise
 python tools/replay_recorded_takes.py   # classifier mistakes on recorded takes
 ```
 
-## Controls (webcam window)
+## Controls
+Press the keys anywhere on the viewer page, or click the matching buttons in its
+camera panel (with `--window`, they also work in the OpenCV window).
 - `t`: trigger mode. **hold** (default): a state lasts while its pose is held and
   fades back to Idle ~0.5 s after release. **toggle**: a state stays until another
   pose is held; open palm returns to Idle.
@@ -88,7 +93,8 @@ python tools/replay_recorded_takes.py   # classifier mistakes on recorded takes
 - `o`: show / hide the diagnostics overlay (scale, hand distance, thumb tilt)
 - `l`: guided, self-stopping diagnostics recording (`debug_logs/`)
 - `d`: flip depth sign (default +1)
-- `q`: quit
+- quit: **Quit tracker** (click twice) in the page, Ctrl+C in the terminal, or `q`
+  in the OpenCV window
 
 ## Axes, state 1 (matches the linear-rail diagram)
 | Finger | Axis | Color | Angle | Generator rule |
