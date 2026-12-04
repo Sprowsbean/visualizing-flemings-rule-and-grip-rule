@@ -7,9 +7,9 @@ exact same normalize_landmarks() transform as collection (collect_poses.py).
 
 The classifier only decides WHICH viewer state to show. Everything that moves
 -- finger directions, rotation angles, the wire -- still comes from the finger
-geometry in rotate.py.
+geometry in main.py.
 
-A missing model is not fatal at import: rotate.py
+A missing model is not fatal at import: main.py
 must still start (in idle, with the 0/1/2 debug keys) before a model exists.
 
 Run directly for a standalone live test:
@@ -115,7 +115,7 @@ def _run_standalone_test() -> None:
                 if handedness == "Left":
                     note = "Left hand - this model is right-hand only"
                 else:
-                    # Same chain as rotate.py: classify, entry gate, reliability
+                    # Same chain as main.py: classify, entry gate, reliability
                     fh, fw = frame.shape[:2]
                     features = normalize_landmarks(hand, "Right")
                     pts = np.array([[lm.x * fw, lm.y * fh] for lm in hand.landmark])

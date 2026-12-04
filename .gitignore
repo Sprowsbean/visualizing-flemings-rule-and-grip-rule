@@ -15,5 +15,5 @@ docs/collect_guide.mp4
 # Local archive: old datasets, CSV backups, debug logs, old reports.
 archive/
 
-# Diagnostics recordings from app/rotate.py (l key).
+# Diagnostics recordings from app/main.py (l key).
 debug_logs/

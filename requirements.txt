@@ -1,7 +1,7 @@
 # Python 3.9-3.12 (MediaPipe 0.10.14 has no wheels for newer Python). Tested on 3.11.9.
 # Install: pip install -r requirements.txt
 
-# App (python app/rotate.py)
+# App (python app/main.py)
 mediapipe==0.10.14
 opencv-python==4.10.0.84
 numpy==1.26.4            # MediaPipe 0.10.14 needs numpy 1.x

@@ -93,7 +93,7 @@ for i, (stage, (col, label)) in enumerate(STAGES.items()):
     ax.text(lx + 0.4, ly, label, fontsize=11.5, va="center", color="#333")
 
 # ---------- Python ----------
-band(4.0, 25.1, "PYTHON   app/rotate.py   about 30 frames a second")
+band(4.0, 25.1, "PYTHON   app/main.py   about 30 frames a second")
 
 node("cam", "source", 11, 2.0, 3.0, "Camera", "", outs=[("FRAME", 11)], h=1.2)
 node("mp", "pre", 11, 5.0, 17.4, "mp.Hands.process(cv2.flip(frame))",

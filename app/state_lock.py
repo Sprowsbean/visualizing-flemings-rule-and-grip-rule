@@ -1,7 +1,7 @@
 """
 StateLock: which viewer state (0 Idle, 1 Fleming, 2 Wire) the hand is in.
 
-The pose classifier picks WHAT to show; the finger-shape tracking in rotate.py
+The pose classifier picks WHAT to show; the finger-shape tracking in main.py
 still drives HOW it moves. StateLock sits between the two and decides when the
 per-frame classifier output is strong, steady and trustworthy enough to change
 the state.

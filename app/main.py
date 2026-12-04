@@ -1,6 +1,6 @@
 """
 Hand rotation tracker using FINGERS as axes + live Three.js viewer at http://localhost:8000
-(viewer.html sits next to this file). Run from the project folder: python app/rotate.py
+(viewer.html sits next to this file). Run from the project folder: python app/main.py
 
 Two layers:
   WHAT to show  a trained pose classifier (pose_classifier.py, pose_model.pkl) reads the hand
@@ -23,7 +23,7 @@ Wire (state 2): thumb = current I along the wire, curled fingers = direction of 
 field B around it (B = mu0 I / 2 pi r).
 
 The camera view (with its HUD) is shown inside the browser page, in a panel on the left.
-Add --window to also open the separate OpenCV camera window:  python app/rotate.py --window
+Add --window to also open the separate OpenCV camera window:  python app/main.py --window
 
 Controls (keys in the browser page, buttons in its camera panel, or keys in the OpenCV window):
   t      switch trigger mode: hold (state lasts while the pose is held, default) / toggle

@@ -287,7 +287,7 @@ def normalize_landmarks(hand_landmarks, handedness: str = "Right") -> list:
 # Rule-based pose baseline -----------------------------------------------------
 #
 # The hand-written alternative the trained classifier is compared against in
-# STEP 3: the same tip-vs-joint finger checks rotate.py used before there was a
+# STEP 3: the same tip-vs-joint finger checks main.py used before there was a
 # classifier. Works on any (21, 3) landmark array -- raw, or rebuilt from the 63
 # normalized features, because it only COMPARES distances, and those survive
 # the translation and uniform scaling normalize_landmarks applies.

@@ -22,7 +22,7 @@ app/viewer.html. Rerun after collecting more data.
 Coordinates: the dataset stores normalized IMAGE landmarks (x right, y down,
 z = MediaPipe depth, smaller = closer), with y in units of frame height. The
 viewer receives (x, -y, z) in one unit. So y is flipped (the same flip
-rotate.py's P matrix makes) and scaled by the frame's height / width.
+main.py's P matrix makes) and scaled by the frame's height / width.
 
 Run: python tools/make_pose_templates.py [--aspect 0.75] [--dry-run]
 """

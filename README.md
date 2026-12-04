@@ -12,13 +12,13 @@ tracking moves everything in real time.
 
 Two layers, kept separate:
 - **What to show:** `app/pose_classifier.py` (a trained model) + `StateLock` in `app/state_lock.py`.
-- **How it moves:** finger directions from the image shape + foreshortening (`app/rotate.py`).
+- **How it moves:** finger directions from the image shape + foreshortening (`app/main.py`).
 
 ## Project layout
 
 ```
 app/          🚀 DEPLOY: everything the live demo needs, and nothing else
-  rotate.py          entry point: tracker + local server (http://localhost:8000)
+  main.py            entry point: tracker + local server (http://localhost:8000)
   viewer.html        3D / 2D viewer
   pose_classifier.py loads models/pose_model.pkl and classifies the hand pose
   state_lock.py      hold / toggle trigger logic (which state is shown)
@@ -48,11 +48,11 @@ cd visualizing-flemings-rule-and-grip-rule
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
-python app/rotate.py
+python app/main.py
 ```
 (macOS / Linux: `source venv/bin/activate` instead of `venv\Scripts\activate`.)
 
-After that, only the last command: `python app/rotate.py`. It opens the viewer
+After that, only the last command: `python app/main.py`. It opens the viewer
 in your browser at http://localhost:8000: the camera view (with the tracker's
 HUD) sits in a panel on the left and the 3D scene beside it, so everything is on
 one page. Drag the panel's edge to resize it, or hide it with the **Camera**
@@ -61,7 +61,7 @@ the terminal. Add `--window` to also open the separate OpenCV camera window.
 Without `app/models/pose_model.pkl` the viewer stays in Idle; use **Force 0 / 1 / 2**
 to force a state. You can also drag another .glb hand model onto the page.
 
-Standalone Windows build: `build_exe.bat` -> `dist\rotate.exe` (bundles `app/` only).
+Standalone Windows build: `build_exe.bat` -> `dist\main.exe` (bundles `app/` only).
 
 ## Train the pose classifier
 ```
@@ -112,7 +112,7 @@ instead of from MediaPipe's joints, which are often guessed when those fingers
 are hidden: Fleming's ring and pinky, and the wire grip's four fingers (with the
 thumb laid along the wire). The palm stays tracked and the switch blends over
 about 0.2 s. Display only: the arrows and the wire come from the finger
-directions in `app/rotate.py`.
+directions in `app/main.py`.
 
 ## Wire, state 2
 Thumb = current I along the wire (green); curled fingers = magnetic field B (red

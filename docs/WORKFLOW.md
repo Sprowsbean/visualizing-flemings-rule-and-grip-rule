@@ -9,7 +9,7 @@ STEP 2  collect data          training/collect_poses.py    -> training/data/pose
 STEP 3  check the data        (quick look)
 STEP 4  train                 training/train_classifier.py -> app/models/pose_model.pkl + report
 STEP 5  test the model live   pose_classifier.py
-STEP 6  run the viewer        rotate.py             -> http://localhost:8000
+STEP 6  run the viewer        app/main.py                  -> http://localhost:8000
 STEP 7  compare hold / toggle (for the report)
 ```
 
@@ -160,7 +160,7 @@ rounds. Then it saves the best model.
 
 | File created | What it is |
 |---|---|
-| `app/models/pose_model.pkl` | the saved model, refit on all rounds. `app/rotate.py` loads this |
+| `app/models/pose_model.pkl` | the saved model, refit on all rounds. `app/main.py` loads this |
 | `training/reports/model_comparison_pose_data.txt` | the comparison table and per-class reports, for your write-up |
 | `training/reports/confusion_matrix_pose_data_*.png` (svm, random, mlp, rules) | which class gets mistaken for which |
 
@@ -215,7 +215,7 @@ then go back to STEP 4.
 ## STEP 6 — Run the viewer
 
 ```
-python app/rotate.py
+python app/main.py
 ```
 
 The browser opens at http://localhost:8000. The camera view, with the tracker's
@@ -245,7 +245,7 @@ If `app/models/pose_model.pkl` is missing, the viewer stays in Idle and says so.
 or use `0`/`1`/`2`.
 
 **Optional, standalone .exe:** run `build_exe.bat`. It bundles `app/` only (viewer, model,
-hand model). A `pose_model.pkl` next to `rotate.exe` overrides the bundled one.
+hand model). A `pose_model.pkl` next to `main.exe` overrides the bundled one.
 
 ---
 
@@ -258,7 +258,7 @@ python tools/simulate_trigger_modes.py
 This shows entry time, drop-outs and linger time for both modes on scripted,
 noisy input.
 
-**Live:** in `app/rotate.py`, do the same tasks in each mode (press `t` to switch):
+**Live:** in `app/main.py`, do the same tasks in each mode (press `t` to switch):
 1. Fleming, slowly rotate through every angle for 30 s.
 2. Fleming, then wire, then relax.
 3. Five quick accidental poses (each under 0.3 s).
@@ -323,9 +323,9 @@ After changing any of these, run `python -m unittest discover -s tests` and
 | "LEFT hand – not saved" | use your right hand (or MediaPipe misread it, so turn the hand slightly) |
 | Collector: "columns do not match" | an old `training/data/pose_data.csv` is there, so move it away |
 | Trainer: "only 1 collection round" | press `n` between setups and collect more rounds |
-| Viewer: "Tracker not running" | start `python app/rotate.py` and keep it running |
+| Viewer: "Tracker not running" | start `python app/main.py` and keep it running |
 | Viewer stuck in Idle | `app/models/pose_model.pkl` is missing (STEP 4), or press `1`/`2` to force |
 | Wire triggers on any fist | more `none` takes of a thumb-tucked fist, then retrain |
 | Fleming drops while rotating | more Fleming "slowly rotate" takes, then retrain |
 | Arrows point toward/away the wrong way | press `d` in the viewer page |
-| Viewer: camera panel says "No camera picture" | the tracker is starting or stopped; it reconnects by itself within 2 s of rotate.py running |
+| Viewer: camera panel says "No camera picture" | the tracker is starting or stopped; it reconnects by itself within 2 s of main.py running |

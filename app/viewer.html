@@ -186,7 +186,7 @@
     </div>
   </div>
   <p class="hint">The same keys work anywhere on this page: T, C, O, D, L, 0, 1 and 2.</p>
-  <button id="quitBtn" title="Stop rotate.py (the camera turns off)">Quit tracker</button>
+  <button id="quitBtn" title="Stop main.py (the camera turns off)">Quit tracker</button>
 </aside>
 <div id="dockGrip" role="separator" aria-orientation="vertical" aria-label="Resize the camera panel" tabindex="0"></div>
 <div id="status"><div id="dot"></div><span id="msg">Connecting to tracker…</span></div>
@@ -380,7 +380,7 @@ function setStatus(text, color) {
   el.dot.style.background = color;
 }
 
-// Viewer state from the pose classifier (rotate.py): 0 idle, 1 Fleming, 2 wire
+// Viewer state from the pose classifier (main.py): 0 idle, 1 Fleming, 2 wire
 const MODE_NAMES = ["Idle", "Fleming generator rule", "Wire: right-hand grip rule"];
 let viewMode = 0, fade = 1, modelReady = true, trigger = "hold";
 const bannerEl = document.getElementById("banner");
@@ -407,7 +407,7 @@ function updateSwitchUI(s) {
 }
 
 // ---------- Receiving: ask Python for the latest results ----------
-// This page does no hand tracking. app/rotate.py owns the camera and writes its results into
+// This page does no hand tracking. app/main.py owns the camera and writes its results into
 // one dictionary; this page fetches that as JSON from GET /rot every 33 ms (~30 times a second)
 // and stores the numbers as TARGETS. The draw loop (animate, at the bottom) then eases the 3D
 // scene toward those targets, so the motion looks smooth even though data arrives in steps.
@@ -418,7 +418,7 @@ async function poll() {
   busy = true;
   try {
     const r = await fetch("/rot", { cache: "no-store" });
-    const s = await r.json();                 // the same STATE dictionary as in rotate.py
+    const s = await r.json();                 // the same STATE dictionary as in main.py
     // HOW IT MOVES: palm rotation, 21 joints, the three finger directions (all from Python)
     target.set(s.q[0], s.q[1], s.q[2], s.q[3]).normalize();
     if (s.lm) { s.lm.forEach((p, i) => lmTarget[i].set(p[0], p[1], p[2])); lmReady = true; }
@@ -445,7 +445,7 @@ async function poll() {
     else if (viewMode === 1) setStatus("Fleming: tracking", "#4fbf6a");
     else setStatus("Wire: tracking", "#4fbf6a");
   } catch (e) {
-    setStatus("Tracker not running. Start rotate.py", "#ef5a5f");
+    setStatus("Tracker not running. Start main.py", "#ef5a5f");
     trackerDown();
   } finally {
     busy = false;
@@ -747,7 +747,7 @@ let lmReady = false;
 // fingers its rule defines are drawn from a template instead: Fleming's ring + pinky (curled),
 // and in the wire grip all four fingers (curled) plus the thumb laid along the wire. The palm
 // (wrist + knuckles) stays tracked, so the hand still turns with yours. Display only: arrows and
-// the wire come from rotate.py's finger directions, never from these joints.
+// the wire come from main.py's finger directions, never from these joints.
 // Templates = median joint positions in palm coordinates over the recorded dataset, written by
 // tools/make_pose_templates.py (rerun it after collecting more data).
 // <pose-templates>
@@ -1130,7 +1130,7 @@ addEventListener("drop", e => {
 });
 
 // ---------- Camera panel: the tracker's camera picture + its keys ----------
-// The picture is the camera frame rotate.py draws its HUD on, streamed as MJPEG from GET /video
+// The picture is the camera frame main.py draws its HUD on, streamed as MJPEG from GET /video
 // (an <img> plays it). Keys and buttons go back to Python as POST /key?k=<key>, and the camera
 // loop handles them exactly like keys pressed in the OpenCV window.
 const camImg = document.getElementById("camImg");
@@ -1171,7 +1171,7 @@ function setCamStream(on) {
 }
 camImg.addEventListener("error", () => {
   camImg.style.visibility = "hidden";
-  camOff.textContent = "No camera picture. Is rotate.py running?";
+  camOff.textContent = "No camera picture. Is main.py running?";
   if (dockOpen) camRetry = setTimeout(() => setCamStream(true), 2000);
 });
 function setDock(open) {
@@ -1246,7 +1246,7 @@ function trackerDown() {
   if (wasDown) return;
   wasDown = true;
   camImg.style.visibility = "hidden";
-  camOff.textContent = "Tracker not running. Start it with: python app/rotate.py";
+  camOff.textContent = "Tracker not running. Start it with: python app/main.py";
 }
 
 layout();

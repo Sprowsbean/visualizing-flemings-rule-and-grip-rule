@@ -78,6 +78,6 @@ They have no thresholds of their own.
 ## Not used live
 
 `PoseClassifier.predict` in `app/pose_classifier.py` has
-`CONFIDENCE_THRESHOLD = 0.6`, but the live app does not call it. `app/rotate.py`
+`CONFIDENCE_THRESHOLD = 0.6`, but the live app does not call it. `app/main.py`
 uses `probabilities()` and passes all four numbers to the entry gate and the
 state lock.
