@@ -22,10 +22,10 @@ Second finger = Current (I). Physics: I points along v x B (amber arrow in the v
 Wire (state 2): thumb = current I along the wire, curled fingers = direction of the circular
 field B around it (B = mu0 I / 2 pi r).
 
-The camera view (with its HUD) is shown inside the browser page, in a panel on the left.
+The camera view (with its HUD) is shown inside the browser page, on the left of the 3D scene.
 Add --window to also open the separate OpenCV camera window:  python app/main.py --window
 
-Controls (keys in the browser page, buttons in its camera panel, or keys in the OpenCV window):
+Controls (keys pressed on the browser page, or in the OpenCV window):
   t      switch trigger mode: hold (state lasts while the pose is held, default) / toggle
   c      re-capture the zero reference for roll/pitch/yaw (it is captured on entering state 1)
   0 1 2  force a state (demo / no model yet)
@@ -33,7 +33,7 @@ Controls (keys in the browser page, buttons in its camera panel, or keys in the 
   o      show / hide the live diagnostics overlay (scale, hand distance, thumb tilt)
   l      guided diagnostics recording: timed steps with on-screen prompts, stops by itself
          (debug_logs/thumb_*.csv + bones_*.csv); press l again to stop early
-  q      quit (OpenCV window only; in the browser use the Quit button, or Ctrl+C in the terminal)
+  q      quit (OpenCV window only); otherwise Ctrl+C in the terminal
 
 Use your RIGHT hand.
 
@@ -85,7 +85,7 @@ P = np.diag([-1.0, -1.0, 1.0])
 #     page asks for GET /rot -- about 30 times a second, on the browser's own timer.
 # Neither side waits for the other; the browser always gets the latest results.
 # The numbers are ~2 KB per request. The camera picture (with the HUD drawn on it) is
-# streamed separately on GET /video, only while the page's camera panel is open.
+# streamed separately on GET /video, only while a page is showing it.
 STATE = {"q": [0, 0, 0, 1], "fingers": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "lm": None,
          "yaw": 0, "pitch": 0, "roll": 0,
          "hidden": [False, False, False],
@@ -93,9 +93,7 @@ STATE = {"q": [0, 0, 0, 1], "fingers": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "lm": 
          # viewer state from the pose classifier + StateLock
          "mode": 0, "trigger": "hold", "candidate": None, "progress": 0.0, "fade": 1.0,
          "reliability": 1.0, "frozen": False,
-         "label": None, "conf": 0.0, "model": None, "left": False, "changes": 0,   # model: None = still loading
-         # camera-panel switches, so the page's buttons show what is on
-         "overlay": True, "recording": False, "depth_sign": 1}
+         "label": None, "conf": 0.0, "model": None, "left": False, "changes": 0}   # model: None = still loading
 STATE_LOCK = threading.Lock()   # the server thread reads STATE while main() writes it
 
 # Camera picture for the page: main() JPEG-encodes each finished frame (only while a page is
@@ -105,7 +103,7 @@ VIDEO_COND = threading.Condition()   # wakes the /video handlers when a new fram
 STOPPING = threading.Event()         # set on quit, so open /video streams end
 JPEG_QUALITY = 75                    # ~40 KB per 640 x 480 frame
 # Keys pressed in the page (POST /key) wait here until the camera loop picks them up.
-WEB_KEYS = "tc012odlq"
+WEB_KEYS = "tc012odl"                # no q: the page cannot stop the tracker (Ctrl+C does)
 KEY_QUEUE = deque(maxlen=16)
 
 
@@ -556,7 +554,7 @@ def main():
       3. WHAT TO SHOW: classify the pose, apply the entry gate, score how trustworthy the frame is
       4. StateLock turns those into the state on screen (0 Idle, 1 Fleming, 2 Wire)
       5. write everything to STATE for the browser, draw the HUD on the camera frame and
-         send that frame to the page's camera panel (and the OpenCV window with --window)
+         send that frame to the page's camera video (and the OpenCV window with --window)
     """
     parser = argparse.ArgumentParser(description="Hand tracker + live 3D viewer at http://localhost:8000")
     parser.add_argument("--window", action="store_true",
@@ -741,8 +739,7 @@ def main():
             else:
                 recording = None
         draw_legend(frame, mode)
-        set_state(overlay=overlay, recording=recording is not None, depth_sign=int(depth_sign))
-        publish_frame(frame)                     # the page's camera panel
+        publish_frame(frame)                     # the camera video on the page
 
         # Keys: from the OpenCV window (with --window), else the oldest one pressed in the page
         key = -1

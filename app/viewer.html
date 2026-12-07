@@ -5,18 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Right-Hand Generator Rule</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
   :root {
-    --ink: #17233b;
-    --grid: #2b3b5c;
-    --text: #e6ecf6;
-    --muted: #8d9bb8;
+    --ink: #ECFCFF;       /* page: light paper */
+    --grid: #a9b4b8;      /* pencil-grey grid lines */
+    --text: #1c2431;      /* dark ink */
+    --muted: #5e6b77;
+    --card: rgba(255, 255, 255, 0.92);
+    --edge: #c6d8dd;
+    --coral: #E5484D;     /* headline colour */
     --x: #ef5a5f;
     --y: #4fbf6a;
     --z: #4a93f5;
     --pred: #f0b43c;
-    --dock: 0px;          /* width of the camera panel on the left (set by layout()) */
+    --cam-w: 260px;       /* facecam width (set by layout()) */
+    --hud-left: calc(var(--cam-w) + 52px);   /* status text starts right of the facecam */
   }
   * { box-sizing: border-box; }
   html, body {
@@ -25,23 +29,24 @@
     font-family: "Sora", system-ui, sans-serif;
   }
   canvas { display: block; }
-  canvas.three { position: fixed; top: 0; left: var(--dock); }
+  canvas.three { position: fixed; top: 0; left: 0; }
   #status {
-    position: fixed; top: 20px; left: calc(var(--dock) + 24px);
+    position: fixed; top: 20px; left: var(--hud-left);
     font-size: 15px; display: flex; align-items: center; gap: 10px; z-index: 2;
   }
   #dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
   #modelInfo {
-    position: fixed; top: 48px; left: calc(var(--dock) + 24px); margin: 0; z-index: 2;
-    font-size: 13px; color: var(--muted); max-width: 46ch;
+    position: fixed; top: 48px; left: var(--hud-left); margin: 0; z-index: 2;
+    font-size: 13px; color: var(--muted);
+    max-width: min(46ch, calc(100vw - var(--hud-left) - 290px));   /* clear of the buttons */
   }
   body.dragging::after {
     content: "Drop your .glb hand model"; position: fixed; inset: 16px; z-index: 5;
     display: grid; place-items: center; font-size: 22px;
-    border: 2px dashed var(--z); border-radius: 16px; background: rgba(23,35,59,.85);
+    border: 2px dashed var(--z); border-radius: 16px; background: rgba(236, 252, 255, .92);
   }
   #readout {
-    position: fixed; left: calc(var(--dock) + 24px); bottom: 24px;
+    position: fixed; left: 24px; bottom: 24px;
     display: grid; grid-template-columns: repeat(3, auto); gap: 32px; z-index: 2;
   }
   .angle span { display: block; font-size: 13px; color: var(--muted); }
@@ -52,27 +57,27 @@
   }
   #controls button {
     font: inherit; font-size: 14px; color: var(--text);
-    background: #22314f; border: 1px solid #3a4d73;
+    background: #fff; border: 1px solid var(--edge);
     padding: 8px 14px; border-radius: 8px; cursor: pointer;
   }
-  #controls button:hover { background: #2b3d61; }
+  #controls button:hover { background: #f3fcfe; }
   #controls button:focus-visible { outline: 2px solid var(--z); outline-offset: 2px; }
   #controls button[aria-pressed="true"] { background: var(--text); color: var(--ink); }
   .tag {
     position: fixed; left: 0; top: 0; z-index: 2; pointer-events: none;
     font-size: 14px; font-weight: 600; white-space: nowrap;
-    padding: 2px 8px; border-radius: 6px; background: rgba(23, 35, 59, 0.75);
-    border: 1px solid currentColor;
+    padding: 2px 8px; border-radius: 6px; background: var(--card); color: var(--text);
+    border: 2px solid var(--edge);
   }
   body.flat .tag { display: none; }
-  #flat { position: fixed; top: 0; left: var(--dock); display: none; z-index: 1; }
+  #flat { position: fixed; top: 0; left: 0; display: none; z-index: 1; }
   body.flat #flat { display: block; }
   body.flat canvas.three { display: none; }
   #gen, #wirePanel {
     position: fixed; right: 24px; bottom: 24px; z-index: 2;
     width: min(330px, calc(100vw - 48px));
-    background: rgba(23, 35, 59, 0.88); border: 1px solid #3a4d73;
-    border-radius: 12px; padding: 16px 18px;
+    background: var(--card); border: 1px solid var(--edge);
+    border-radius: 12px; padding: 16px 18px; box-shadow: 0 6px 22px rgba(40, 80, 90, 0.08);
   }
   #gen h2, #wirePanel h2 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
   #gen .key, #wirePanel .key { margin: 4px 0; font-size: 13px; display: flex; align-items: center; gap: 8px; }
@@ -95,104 +100,68 @@
   #wirePanel p { margin: 6px 0; font-size: 14px; }
   #wirePanel .muted { color: var(--muted); font-size: 13px; }
   #banner {
-    position: fixed; top: 22%; left: calc(var(--dock) + (100vw - var(--dock)) / 2);
+    /* centred in the space right of the facecam, so the headline never runs into it */
+    position: fixed; top: 22%; left: calc((var(--cam-w) + 26px + 100vw) / 2);
     transform: translate(-50%, -50%); z-index: 3;
-    font-size: 26px; font-weight: 600; padding: 10px 22px; border-radius: 12px;
-    background: rgba(23, 35, 59, 0.88); border: 1px solid #3a4d73;
+    font-size: clamp(28px, 3.2vw, 44px); font-weight: 800; color: var(--coral);
+    padding: 4px 20px; border-radius: 14px;
+    background: rgba(236, 252, 255, 0.88);
     opacity: 0; transition: opacity .35s ease; pointer-events: none; white-space: nowrap;
   }
   #banner.on { opacity: 1; }
   #switch {
-    position: fixed; top: 76px; left: calc(var(--dock) + 24px); z-index: 2; display: none;
+    position: fixed; top: 76px; left: var(--hud-left); z-index: 2; display: none;
     font-size: 13px; color: var(--muted); width: 220px;
   }
   #switch.on { display: block; }
-  #switch .bar { margin-top: 5px; height: 6px; border-radius: 3px; background: #22314f; overflow: hidden; }
+  #switch .bar { margin-top: 5px; height: 6px; border-radius: 3px; background: #d2e4e9; overflow: hidden; }
   #switch .bar i { display: block; height: 100%; width: 0; background: var(--pred); }
   #trigger { position: fixed; top: 62px; right: 24px; z-index: 2; font-size: 13px; color: var(--muted); }
 
-  /* Camera panel: the tracker's camera view + its keys, docked left. The 3D stage takes the
-     rest of the width, so the panel never covers the scene. */
-  #camDock {
-    position: fixed; left: 0; top: 0; bottom: 0; width: var(--dock); z-index: 4;
-    display: flex; flex-direction: column; gap: 12px; padding: 16px 14px;
-    background: #101a2d; border-right: 1px solid #2b3b5c; overflow-y: auto;
+  /* Facecam: the tracker's camera picture (with its HUD), small in the top-left corner like a
+     streamer's webcam overlay, with a LIVE name plate. The 3D scene fills the window behind it. */
+  #camFeed { position: fixed; top: 20px; left: 20px; z-index: 3; margin: 0; width: var(--cam-w); }
+  .camScreen {
+    position: relative; aspect-ratio: 4 / 3; overflow: hidden; background: #dcecf0;
+    border: 3px solid var(--text); border-radius: 14px; box-shadow: 6px 6px 0 var(--coral);
   }
-  body.dockHidden #camDock, body.dockHidden #dockGrip { display: none; }
-  .dockHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .dockHead h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .dockHead small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
-  #camFeed {
-    position: relative; flex: none; aspect-ratio: 4 / 3; border-radius: 10px; overflow: hidden;
-    background: #0a1220; border: 1px solid #2b3b5c;
-  }
-  #camFeed img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .camScreen img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
   #camOff {
-    position: absolute; inset: 0; margin: 0; padding: 16px; display: grid; place-items: center;
-    text-align: center; font-size: 13px; color: var(--muted);
+    position: absolute; inset: 0; margin: 0; padding: 12px; display: grid; place-items: center;
+    text-align: center; font-size: 12px; color: var(--muted);
   }
-  #keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
-  #camDock button {
-    font: inherit; font-size: 13px; color: var(--text); text-align: left;
-    background: #1b2843; border: 1px solid #33456a; border-radius: 8px; padding: 7px 9px;
-    cursor: pointer; display: flex; align-items: center; gap: 7px;
+  .camPlate {
+    position: absolute; left: 12px; bottom: -15px; display: flex; align-items: center; gap: 8px;
+    padding: 5px 10px 5px 5px; border-radius: 8px; background: var(--text); color: #fff;
+    font-size: 12px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; white-space: nowrap;
+    box-shadow: 0 4px 10px rgba(20, 30, 40, .18);
   }
-  #camDock button:hover { background: #24365a; }
-  #camDock button:focus-visible { outline: 2px solid var(--z); outline-offset: 2px; }
-  #camDock button:disabled { opacity: .45; cursor: default; }
-  #camDock button.hit { background: #2f4777; }
-  #camDock button[aria-pressed="true"], #camDock button.active { background: var(--text); color: var(--ink); }
-  #camDock kbd {
-    font: 600 11px/1 "Sora", system-ui, sans-serif; padding: 3px 5px; border-radius: 4px;
-    background: #0f1830; border: 1px solid #3a4d73; color: var(--muted);
+  .camPlate .live {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 5px;
+    background: var(--coral);
   }
-  .force { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr 1fr 1fr; gap: 6px; align-items: center; }
-  .force > span { font-size: 12px; color: var(--muted); padding-right: 2px; }
-  #camDock .force button { justify-content: center; white-space: nowrap; padding: 7px 4px; }
-  .hint { margin: 0; font-size: 12px; color: var(--muted); }
-  #camDock #quitBtn { margin-top: auto; align-self: flex-start; background: transparent; color: var(--muted); }
-  #camDock #quitBtn.armed { background: #8c2f35; border-color: var(--x); color: #fff; }
-  #dockGrip {
-    position: fixed; top: 0; bottom: 0; left: calc(var(--dock) - 4px); width: 8px; z-index: 5;
-    cursor: col-resize;
-  }
-  #dockGrip:hover, #dockGrip.drag, #dockGrip:focus-visible { background: rgba(74, 147, 245, .35); outline: none; }
+  .camPlate .live i { width: 7px; height: 7px; border-radius: 50%; background: #fff; animation: livePulse 1.4s ease-in-out infinite; }
+  .camPlate small { font-weight: 600; letter-spacing: .02em; text-transform: none; color: #b9c6cf; }
+  #camFeed.down .live { background: #6b7782; }
+  #camFeed.down .live i { animation: none; opacity: .6; }
+  @keyframes livePulse { 50% { opacity: .25; } }
+  @media (prefers-reduced-motion: reduce) { .camPlate .live i { animation: none; } }
   #roll b { color: var(--x); }
   #pitch b { color: var(--y); }
   #yaw b { color: var(--z); }
 </style>
 </head>
 <body class="mode0">
-<aside id="camDock" aria-label="Camera panel">
-  <div class="dockHead">
-    <h2>Camera <small>what the tracker sees</small></h2>
-    <button id="dockHide" title="Hide the camera panel (Camera button, top right, brings it back)">Hide</button>
-  </div>
-  <div id="camFeed">
+<figure id="camFeed" aria-label="Live camera with the tracker's overlay">
+  <div class="camScreen">
     <p id="camOff">Waiting for the camera…</p>
     <img id="camImg" alt="">
   </div>
-  <div id="keys">
-    <button data-key="t" title="Switch trigger mode: hold / toggle"><kbd>T</kbd>Trigger: <b id="kTrigger">hold</b></button>
-    <button data-key="c" id="reZero" title="Re-capture the zero point of roll / pitch / yaw (Fleming only)"><kbd>C</kbd>Re-zero angles</button>
-    <button data-key="o" title="Show / hide the diagnostics on the camera picture"><kbd>O</kbd>Diagnostics: <b id="kOverlay">on</b></button>
-    <button data-key="d" title="Flip toward / away if the 3D arrows point the wrong way"><kbd>D</kbd>Depth sign: <b id="kDepth">+1</b></button>
-    <button data-key="l" id="recBtn" title="Guided diagnostics recording (debug_logs/), stops by itself"><kbd>L</kbd><span id="kRec">Guided recording</span></button>
-    <div class="force">
-      <span>Force</span>
-      <button data-key="0" class="forceBtn" aria-pressed="true">0 Idle</button>
-      <button data-key="1" class="forceBtn" aria-pressed="false">1 Fleming</button>
-      <button data-key="2" class="forceBtn" aria-pressed="false">2 Wire</button>
-    </div>
-  </div>
-  <p class="hint">The same keys work anywhere on this page: T, C, O, D, L, 0, 1 and 2.</p>
-  <button id="quitBtn" title="Stop main.py (the camera turns off)">Quit tracker</button>
-</aside>
-<div id="dockGrip" role="separator" aria-orientation="vertical" aria-label="Resize the camera panel" tabindex="0"></div>
+  <figcaption class="camPlate"><span class="live"><i></i><span id="liveText">Live</span></span>Hand tracking<small>MediaPipe</small></figcaption>
+</figure>
 <div id="status"><div id="dot"></div><span id="msg">Connecting to tracker…</span></div>
 <p id="modelInfo">No hand model yet. Drop a .glb file here, or put hand.glb next to the script.</p>
 <div id="controls">
-  <button id="camBtn" aria-pressed="true" title="Show / hide the camera panel on the left">Camera: on</button>
   <button id="cleanBtn" aria-pressed="true" title="Snap near-perpendicular fingers to 90° and round angles to 5° keypoints">Clean: on</button>
   <button id="modeBtn">Switch to 2D</button>
 </div>
@@ -236,26 +205,43 @@
 <script>
 const COLORS = { thumb: 0xef5a5f, index: 0x4fbf6a, middle: 0x4a93f5 };
 
-// ---------- Layout: camera panel on the left, the 3D / 2D stage takes the rest ----------
-// stageX() = where the stage starts (the panel's width), stageW() = how wide the stage is.
-// Everything that draws or places labels uses these instead of the window size.
-const DOCK_MIN = 260, DOCK_STORE = "cameraPanel";
-let dockOpen = innerWidth >= 900;
-let dockW = Math.round(Math.min(Math.max(innerWidth * 0.28, 300), 460));
-try {   // remember the panel's width and whether it was open (this browser only)
-  const saved = JSON.parse(localStorage.getItem(DOCK_STORE) || "null");
-  if (saved) { dockOpen = saved.open !== false; if (saved.w >= DOCK_MIN) dockW = saved.w; }
-} catch (e) { /* storage blocked: use the defaults */ }
-function stageX() { return dockOpen ? Math.round(Math.min(Math.max(dockW, DOCK_MIN), innerWidth * 0.6)) : 0; }
-function stageW() { return Math.max(1, innerWidth - stageX()); }
-document.documentElement.style.setProperty("--dock", stageX() + "px");
-document.body.classList.toggle("dockHidden", !dockOpen);
+// ---------- Layout: the 3D / 2D stage fills the window; the facecam sits top-left ----------
+// stageX() = where the stage starts, stageW() = how wide it is. The drawing code uses these,
+// so the stage can move without touching it. The facecam is 20% of the width (240-320 px).
+function camW() { return Math.round(Math.min(Math.max(innerWidth * 0.2, 240), 320)); }
+function stageX() { return 0; }
+function stageW() { return innerWidth; }
+function setLayoutVars() {
+  document.documentElement.style.setProperty("--cam-w", camW() + "px");
+}
+setLayoutVars();
+
+// Paper background: a wavy, hand-drawn-looking pencil grid on #ECFCFF. Each line wobbles with
+// two slow sine waves whose period is the tile size, so the tile repeats without seams.
+(function paperGrid() {
+  const T = 480, STEP = 48, pts = [];
+  const wave = (t, ph, a) => a * Math.sin(2 * Math.PI * t / T + ph) + a * 0.45 * Math.sin(4 * Math.PI * t / T + 2.3 * ph);
+  let d = "";
+  for (let k = 0; k < T / STEP; k++) {
+    const off = k * STEP + STEP / 2, ph = k * 1.9, a = 2.2 + (k % 3) * 0.9;
+    let v = "", h = "";
+    for (let t = 0; t <= T; t += 8) {
+      v += (t ? "L" : "M") + (off + wave(t, ph, a)).toFixed(1) + " " + t;
+      h += (t ? "L" : "M") + t + " " + (off + wave(t, ph + 1.1, a)).toFixed(1);
+    }
+    d += v + h;
+  }
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${T}' height='${T}'>` +
+    `<path d='${d}' fill='none' stroke='#8f999e' stroke-opacity='0.5' stroke-width='1.1' stroke-linecap='round'/></svg>`;
+  document.body.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  document.body.style.backgroundSize = `${T}px ${T}px`;
+})();
 
 // Scene
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(stageW(), innerHeight);
-renderer.setClearColor(0x17233b);
+renderer.setClearColor(0x000000, 0);   // transparent: the paper grid shows through
 renderer.domElement.classList.add("three");
 document.body.appendChild(renderer.domElement);
 
@@ -264,13 +250,15 @@ const camera = new THREE.PerspectiveCamera(45, stageW() / innerHeight, 0.1, 100)
 camera.position.set(0, 0.5, 6);
 camera.lookAt(0, 0, 0);
 
-scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x1a2540, 0.9));
+scene.add(new THREE.HemisphereLight(0xf4fdff, 0x9fb3b8, 0.95));
 const sun = new THREE.DirectionalLight(0xffffff, 0.8);
 sun.position.set(3, 5, 4);
 scene.add(sun);
 
-const grid = new THREE.GridHelper(12, 24, 0x2b3b5c, 0x22314f);
+const grid = new THREE.GridHelper(12, 24, 0x98a6ab, 0xc3cfd2);
 grid.position.y = -1.8;
+grid.material.transparent = true;
+grid.material.opacity = 0.35;   // faint floor, so it doesn't fight the paper grid behind it
 scene.add(grid);
 
 // Rotating object: palm plate + three finger axes
@@ -432,15 +420,15 @@ async function poll() {
     trigger = s.trigger || "hold";
     triggerEl.textContent = `Trigger: ${trigger} (press T)`;
     updateSwitchUI(s);
-    updateDock(s);
+    trackerBack();
     const shown = a => clean ? Math.round(magnet(a)) + "°" : a.toFixed(1) + "°";
     el.yaw.textContent = shown(s.yaw);
     el.roll.textContent = shown(s.roll);
     el.pitch.textContent = shown(s.pitch);
-    if (!modelReady) setStatus("No pose model (pose_model.pkl): Idle only. Use Force 0 / 1 / 2 in the camera panel", "#ef5a5f");
+    if (!modelReady) setStatus("No pose model (pose_model.pkl): Idle only. Press 0, 1 or 2 to force a state", "#ef5a5f");
     else if (s.left) setStatus("Left hand seen: this viewer is right-hand only", "#f0b43c");
-    else if (!s.hand) setStatus("No hand in view", "#8d9bb8");
-    else if (viewMode === 0) setStatus("Show a pose: Fleming (thumb + index + middle) or a fist with the thumb out", "#8d9bb8");
+    else if (!s.hand) setStatus("No hand in view", "#5e6b77");
+    else if (viewMode === 0) setStatus("Show a pose: Fleming (thumb + index + middle) or a fist with the thumb out", "#5e6b77");
     else if (fade < 1) setStatus("Pose released…", "#f0b43c");
     else if (viewMode === 1) setStatus("Fleming: tracking", "#4fbf6a");
     else setStatus("Wire: tracking", "#4fbf6a");
@@ -535,8 +523,7 @@ function drawFlat() {
   if (viewMode !== 1) return drawFlatOther(W, H);
   O = [W / 2 - 20, H / 2 + 20];
   S = Math.min(W, H) * 0.27;
-  ctx.fillStyle = "#17233b";          // solid background covers anything behind
-  ctx.fillRect(0, 0, W, H);
+  ctx.clearRect(0, 0, W, H);          // transparent: the paper grid shows through
   ctx.textAlign = "left";
 
   // Coordinate planes
@@ -546,7 +533,7 @@ function drawFlat() {
   planeQuad([[-m, 0, -m], [m, 0, -m], [m, 0, m], [-m, 0, m]]);   // XZ
 
   // World axes
-  const axisC = "#c9d3e6", L = 1.55;
+  const axisC = "#56636f", L = 1.55;
   [[[L, 0, 0], "X  toward you"], [[0, L, 0], "Y  right"], [[0, 0, L], "Z  up"]]
     .forEach(([end, name]) => {
       line(end.map(v => -v * 0.6), end, axisC, 2);
@@ -581,10 +568,9 @@ function drawFlat() {
 function drawFlatOther(W, H) {
   O = [W / 2 - 20, H / 2 + 20];
   S = Math.min(W, H) * 0.27;
-  ctx.fillStyle = "#17233b";
-  ctx.fillRect(0, 0, W, H);
+  ctx.clearRect(0, 0, W, H);
   ctx.textAlign = "left";
-  const m = 1.3, axisC = "#c9d3e6", L = 1.55;
+  const m = 1.3, axisC = "#56636f", L = 1.55;
   planeQuad([[-m, -m, 0], [m, -m, 0], [m, m, 0], [-m, m, 0]]);
   planeQuad([[0, -m, -m], [0, m, -m], [0, m, m], [0, -m, m]]);
   planeQuad([[-m, 0, -m], [m, 0, -m], [m, 0, m], [-m, 0, m]]);
@@ -594,7 +580,7 @@ function drawFlatOther(W, H) {
     label(end, name, axisC, 10, 6, 15);
   });
   if (viewMode === 0) {
-    ctx.fillStyle = "#8d9bb8"; ctx.font = "16px Sora, system-ui, sans-serif"; ctx.textAlign = "center";
+    ctx.fillStyle = "#5e6b77"; ctx.font = "16px Sora, system-ui, sans-serif"; ctx.textAlign = "center";
     ctx.fillText("Show a pose to see its diagram", W / 2, H - 60);
     ctx.textAlign = "left";
     return;
@@ -602,7 +588,7 @@ function drawFlatOther(W, H) {
   const I = wireDir, a = 0.25 + 0.75 * fade;
   ctx.globalAlpha = a;
   const Id = toDiag(I);
-  line(Id.map(v => -v * 1.5), Id.map(v => v * 1.5), "#9aa6bd", 7);          // the wire
+  line(Id.map(v => -v * 1.5), Id.map(v => v * 1.5), "#8a97a3", 7);          // the wire
   line([0, 0, 0], Id.map(v => v * 1.25), "#4fbf6a", 4);
   head([0, 0, 0], Id.map(v => v * 1.25), "#4fbf6a", 18);
   tipLabel(Id.map(v => v * 1.25), "Current I", "#4fbf6a");
@@ -647,7 +633,7 @@ function drawFlatOther(W, H) {
     if (toward) { ctx.fillStyle = "#4fbf6a"; ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI * 2); ctx.fill(); }
     else { ctx.beginPath(); ctx.moveTo(cx - 9, cy - 9); ctx.lineTo(cx + 9, cy + 9);
            ctx.moveTo(cx + 9, cy - 9); ctx.lineTo(cx - 9, cy + 9); ctx.stroke(); }
-    ctx.fillStyle = "#c9d3e6"; ctx.font = "14px Sora, system-ui, sans-serif"; ctx.textAlign = "center";
+    ctx.fillStyle = "#3d4853"; ctx.font = "14px Sora, system-ui, sans-serif"; ctx.textAlign = "center";
     ctx.fillText(toward ? "Front view: I toward you (⊙)" : "Front view: I away from you (⊗)", cx + 10, cy + R + 28);
     ctx.textAlign = "left";
   }
@@ -662,7 +648,7 @@ function tipLabel(v, text, color) {
   const w = ctx.measureText(text).width;
   const x = q[0] + dx / len * 18 - (dx < 0 ? w : 0);
   const y = q[1] + dy / len * 18 + 5;
-  ctx.fillStyle = "rgba(23, 35, 59, 0.8)";
+  ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
   ctx.fillRect(x - 5, y - 16, w + 10, 22);
   ctx.fillStyle = color;
   ctx.fillText(text, x, y);
@@ -802,7 +788,7 @@ const ARROW_LEN = 2.4;                           // fingerAxis length incl. cone
 
 const tags = [...FINGERS.map(f => [f.name, f.c]), ["v × B", "#f0b43c"]].map(([text, c]) => {
   const d = document.createElement("div");
-  d.className = "tag"; d.textContent = text; d.style.color = c;
+  d.className = "tag"; d.textContent = text; d.style.borderColor = c;
   document.body.appendChild(d);
   return d;
 });
@@ -863,7 +849,7 @@ scene.add(wireGroup);
 wireGroup.visible = false;
 const WIRE_LEN = 7;
 const wireMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, WIRE_LEN, 24),
-  new THREE.MeshStandardMaterial({ color: 0xaab4c6, roughness: 0.3, metalness: 0.7, transparent: true }));
+  new THREE.MeshStandardMaterial({ color: 0x8794a4, roughness: 0.3, metalness: 0.7, transparent: true }));
 wireGroup.add(wireMesh);
 const currentArrow = fingerAxis(UP, 0x4fbf6a);
 currentArrow.scale.set(ARROW_SCALE * 2.6, ARROW_SCALE * 0.9, ARROW_SCALE * 2.6);   // wider than the wire so it shows
@@ -889,7 +875,7 @@ const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]
 const SIX_NAMES = ["right", "left", "up", "down", "toward you", "away from you"];
 const wireTags = [["Current I", "#4fbf6a"], ["Field B", "#ef5a5f"]].map(([text, c]) => {
   const d = document.createElement("div");
-  d.className = "tag"; d.textContent = text; d.style.color = c; d.style.display = "none";
+  d.className = "tag"; d.textContent = text; d.style.borderColor = c; d.style.display = "none";
   document.body.appendChild(d);
   return d;
 });
@@ -968,7 +954,7 @@ function updateWire() {
 const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],
   [11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
 const mat = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5 });
-const M_NEUTRAL = mat(0xc9d3e6), M_THUMB = mat(COLORS.middle), M_INDEX = mat(COLORS.thumb), M_MIDDLE = mat(COLORS.index);
+const M_NEUTRAL = mat(0x7f8d98), M_THUMB = mat(COLORS.middle), M_INDEX = mat(COLORS.thumb), M_MIDDLE = mat(COLORS.index);
 // (COLORS names are legacy: .thumb = red/x/index, .index = green/y/middle, .middle = blue/z/thumb)
 const inFinger = ([a, b], lo) => b === a + 1 && a >= lo && b <= lo + 3;
 const segMat = c => inFinger(c, 1) ? M_THUMB : inFinger(c, 5) ? M_INDEX : inFinger(c, 9) ? M_MIDDLE : M_NEUTRAL;
@@ -1129,128 +1115,55 @@ addEventListener("drop", e => {
   if (file) loadModel(URL.createObjectURL(file), file.name, false);
 });
 
-// ---------- Camera panel: the tracker's camera picture + its keys ----------
-// The picture is the camera frame main.py draws its HUD on, streamed as MJPEG from GET /video
-// (an <img> plays it). Keys and buttons go back to Python as POST /key?k=<key>, and the camera
-// loop handles them exactly like keys pressed in the OpenCV window.
+// ---------- Live camera video + keys ----------
+// The video is the camera frame main.py draws its HUD on, streamed as MJPEG from GET /video
+// (an <img> plays it). It starts with the page and reconnects by itself after a restart.
+// Keys pressed on this page go to Python as POST /key?k=<key> and are handled like keys in
+// the OpenCV window. q is left out on purpose: stop the tracker with Ctrl+C in its terminal.
 const camImg = document.getElementById("camImg");
 const camOff = document.getElementById("camOff");
-const camBtn = document.getElementById("camBtn");
-const dockGrip = document.getElementById("dockGrip");
-const quitBtn = document.getElementById("quitBtn");
-const dockKeys = {
-  trigger: document.getElementById("kTrigger"), overlay: document.getElementById("kOverlay"),
-  depth: document.getElementById("kDepth"), rec: document.getElementById("kRec"),
-  recBtn: document.getElementById("recBtn"), reZero: document.getElementById("reZero"),
-  force: [...document.querySelectorAll(".forceBtn")],
-};
-let camRetry = 0, wasDown = false, quitTimer = 0;
+const camFeed = document.getElementById("camFeed");
+const liveText = document.getElementById("liveText");
+let camRetry = 0, wasDown = false;
 
-function saveDock() {
-  try { localStorage.setItem(DOCK_STORE, JSON.stringify({ open: dockOpen, w: dockW })); } catch (e) {}
-}
-// Resize everything to the stage: the 3D renderer, its camera, and the 2D canvas
+// Resize everything to the window: the 3D renderer, its camera, the 2D canvas, the facecam
 function layout() {
-  document.documentElement.style.setProperty("--dock", stageX() + "px");
-  document.body.classList.toggle("dockHidden", !dockOpen);
+  setLayoutVars();
   camera.aspect = stageW() / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(stageW(), innerHeight);
   resizeFlat();
-  camBtn.setAttribute("aria-pressed", String(dockOpen));
-  camBtn.textContent = dockOpen ? "Camera: on" : "Camera: off";
 }
-function setCamStream(on) {
+function startCamStream() {
   clearTimeout(camRetry);
-  if (on) {
-    camImg.style.visibility = "visible";
-    camImg.src = "/video?t=" + Date.now();   // a fresh URL, so a dead stream is never reused
-  } else {
-    camImg.removeAttribute("src");            // closes the stream; Python stops encoding frames
-  }
+  camImg.style.visibility = "visible";
+  camImg.src = "/video?t=" + Date.now();   // a fresh URL, so a dead stream is never reused
 }
 camImg.addEventListener("error", () => {
   camImg.style.visibility = "hidden";
-  camOff.textContent = "No camera picture. Is main.py running?";
-  if (dockOpen) camRetry = setTimeout(() => setCamStream(true), 2000);
+  camOff.textContent = "No camera picture yet. Is main.py running?";
+  camRetry = setTimeout(startCamStream, 2000);
 });
-function setDock(open) {
-  dockOpen = open;
-  layout();
-  setCamStream(open);
-  saveDock();
+function setLive(on) { camFeed.classList.toggle("down", !on); liveText.textContent = on ? "Live" : "Offline"; }
+function trackerBack() { if (wasDown) { wasDown = false; setLive(true); startCamStream(); } }   // from poll()
+function trackerDown() {                                                                       // from poll()
+  if (wasDown) return;
+  wasDown = true;
+  setLive(false);
+  camImg.style.visibility = "hidden";
+  camOff.textContent = "Tracker not running. Start it with python app/main.py";
 }
-camBtn.addEventListener("click", () => setDock(!dockOpen));
-document.getElementById("dockHide").addEventListener("click", () => setDock(false));
 
-// Drag the panel's edge (or focus it and use the arrow keys) to make it wider or narrower
-dockGrip.addEventListener("pointerdown", e => {
-  dockGrip.setPointerCapture(e.pointerId);
-  dockGrip.classList.add("drag");
-});
-dockGrip.addEventListener("pointermove", e => {
-  if (!dockGrip.hasPointerCapture(e.pointerId)) return;
-  dockW = Math.round(Math.min(Math.max(e.clientX, DOCK_MIN), innerWidth * 0.6));
-  layout();
-});
-dockGrip.addEventListener("lostpointercapture", () => { dockGrip.classList.remove("drag"); saveDock(); });
-dockGrip.addEventListener("keydown", e => {
-  const step = e.key === "ArrowLeft" ? -20 : e.key === "ArrowRight" ? 20 : 0;
-  if (!step) return;
-  e.preventDefault();
-  dockW = Math.round(Math.min(Math.max(stageX() + step, DOCK_MIN), innerWidth * 0.6));
-  layout();
-  saveDock();
-});
-
-// Keys: the camera window's keys, sent to Python. q is left out on purpose: only the Quit button
-// stops the tracker, so a stray key press cannot turn the camera off.
 const PAGE_KEYS = "tc012odl";
-function sendKey(k) {
-  fetch("/key?k=" + k, { method: "POST", headers: { "X-Viewer": "1" } }).catch(() => {});
-  const b = document.querySelector(`#camDock button[data-key="${k}"]`);
-  if (b) { b.classList.add("hit"); setTimeout(() => b.classList.remove("hit"), 160); }
-}
-document.querySelectorAll("#camDock button[data-key]").forEach(b =>
-  b.addEventListener("click", () => sendKey(b.dataset.key)));
 addEventListener("keydown", e => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
   const k = e.key.toLowerCase();
-  if (k.length === 1 && PAGE_KEYS.includes(k)) sendKey(k);
+  if (k.length === 1 && PAGE_KEYS.includes(k))
+    fetch("/key?k=" + k, { method: "POST", headers: { "X-Viewer": "1" } }).catch(() => {});
 });
-quitBtn.addEventListener("click", () => {   // two clicks within 3 s, so it is never an accident
-  clearTimeout(quitTimer);
-  if (!quitBtn.classList.contains("armed")) {
-    quitBtn.classList.add("armed");
-    quitBtn.textContent = "Click again to quit";
-    quitTimer = setTimeout(() => { quitBtn.classList.remove("armed"); quitBtn.textContent = "Quit tracker"; }, 3000);
-    return;
-  }
-  quitBtn.classList.remove("armed");
-  quitBtn.textContent = "Quit tracker";
-  sendKey("q");
-});
-
-// Called from poll(): show what is switched on, and reconnect the picture after a restart
-function updateDock(s) {
-  if (wasDown) { wasDown = false; if (dockOpen) setCamStream(true); }
-  dockKeys.trigger.textContent = s.trigger || "hold";
-  dockKeys.overlay.textContent = s.overlay === false ? "off" : "on";
-  dockKeys.depth.textContent = s.depth_sign < 0 ? "−1" : "+1";
-  dockKeys.rec.textContent = s.recording ? "Stop recording" : "Guided recording";
-  dockKeys.recBtn.classList.toggle("active", !!s.recording);
-  dockKeys.reZero.disabled = s.mode !== 1;
-  dockKeys.force.forEach(b => b.setAttribute("aria-pressed", String(Number(b.dataset.key) === s.mode)));
-}
-function trackerDown() {
-  if (wasDown) return;
-  wasDown = true;
-  camImg.style.visibility = "hidden";
-  camOff.textContent = "Tracker not running. Start it with: python app/main.py";
-}
 
 layout();
-if (dockOpen) setCamStream(true);
+startCamStream();
 
 // ---------- Drawing: the render loop, ~60 times a second ----------
 // Runs on the browser's own clock, separate from poll(). Each pass:
